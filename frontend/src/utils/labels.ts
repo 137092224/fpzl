@@ -99,6 +99,7 @@ export const OUTPUT_KIND: Record<string, string> = {
   detail_xlsx: "报销明细表",
   "detail-xlsx": "报销明细表",
   voucher: "报销单套打",
+  voucher_pdf: "报销单套打",
 };
 
 /** B2 配票格子的状态（docs/06-页面清单.md 2.5）：颜色在页面样式里，这里只定文字 */

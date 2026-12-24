@@ -1,13 +1,13 @@
 <script setup lang="ts">
 // 批次详情 / 输出中心（docs/06-页面清单.md 2.7）：流转按钮按角色和状态出现；
 // 标签页：批次内容、合并发票 PDF、报销明细表、报销单套打、生成历史。
-import { Download, Refresh } from "@element-plus/icons-vue";
+import { Download, Plus, Refresh } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
-import type { BatchDetail, BatchOutput, VoucherType } from "@/api";
-import { batchApi, loadRuleDefaults, outputApi } from "@/api";
+import type { BatchDetail, BatchOutput, InvoiceRow, VoucherType } from "@/api";
+import { batchApi, invoiceApi, loadRuleDefaults, outputApi } from "@/api";
 import { ApiError, errorText } from "@/api/errors";
 import AllowanceEditor from "@/components/AllowanceEditor.vue";
 import CellBoard from "@/components/CellBoard.vue";
@@ -213,6 +213,72 @@ async function removeInvoice(invoiceId: number, label: string) {
   )
     return;
   await runFlow(() => batchApi.removeInvoice(batchId.value, invoiceId), "已移出");
+}
+
+// ---------------------------------------------------------------- A 模式草稿追加发票
+const canAppendInvoices = computed(() => isDraft.value && isOwner.value && batch.value?.source_mode === "A");
+const appendOpen = ref(false);
+const appendLoading = ref(false);
+const appendBusy = ref(false);
+const appendRows = ref<InvoiceRow[]>([]);
+const appendFailure = ref("");
+const appendSelected = ref<InvoiceRow[]>([]);
+
+async function openAppendInvoices() {
+  appendOpen.value = true;
+  appendSelected.value = [];
+  appendLoading.value = true;
+  appendFailure.value = "";
+  try {
+    const inBatch = new Set((batch.value?.invoices ?? []).map((item) => item.invoice_id));
+    const all: InvoiceRow[] = [];
+    let page = 1;
+    for (;;) {
+      const result = await invoiceApi.list({
+        status: "available",
+        user_id: auth.user?.id,
+        page,
+        page_size: 200,
+      });
+      all.push(...(result.items as InvoiceRow[]));
+      if (all.length >= result.total || result.items.length === 0) break;
+      page += 1;
+    }
+    appendRows.value = all.filter((row) => !inBatch.has(row.id));
+  } catch (caught) {
+    appendFailure.value = errorText(caught);
+    appendRows.value = [];
+  } finally {
+    appendLoading.value = false;
+  }
+}
+
+async function confirmAppendInvoices() {
+  if (!appendSelected.value.length) return ElMessage.error("先勾选要追加的发票");
+  appendBusy.value = true;
+  try {
+    const detail = await batchApi.addInvoices(
+      batchId.value,
+      appendSelected.value.map((row) => row.id),
+    );
+    applyDetail(detail);
+    appendOpen.value = false;
+    const failed = detail.failed_invoice_ids.filter((id) =>
+      appendSelected.value.some((row) => row.id === id),
+    );
+    if (failed.length) {
+      ElMessage.warning(
+        `已追加其余发票；有 ${failed.length} 张刚被别的批次占用、没能加入（编号 ${failed.join("、")}）`,
+      );
+    } else {
+      ElMessage.success(`已追加 ${appendSelected.value.length} 张发票`);
+    }
+  } catch (caught) {
+    ElMessage.error(errorText(caught));
+    if (caught instanceof ApiError && caught.status === 409) await load();
+  } finally {
+    appendBusy.value = false;
+  }
 }
 
 async function saveAllowances() {
@@ -504,7 +570,18 @@ function paramsText(params: Record<string, unknown>): string {
               </span>
             </div>
 
-            <h3 class="sub-title">发票（{{ batch.invoices.length }} 张）</h3>
+            <div class="sub-title-row">
+              <h3 class="sub-title">发票（{{ batch.invoice_count }} 张）</h3>
+              <el-button
+                v-if="canAppendInvoices"
+                type="primary"
+                plain
+                :icon="Plus"
+                @click="openAppendInvoices"
+              >
+                追加发票
+              </el-button>
+            </div>
             <el-table :data="batch.invoices" size="small" empty-text="这个批次还没有发票">
               <el-table-column label="开票日期" width="112">
                 <template #default="{ row }">{{ row.invoice.issue_date || "—" }}</template>
@@ -808,6 +885,58 @@ function paramsText(params: Record<string, unknown>): string {
           </el-tab-pane>
         </el-tabs>
       </section>
+
+      <!-- A 模式草稿追加发票 -->
+      <el-dialog v-model="appendOpen" title="追加发票" width="820px">
+        <p class="muted note">只列你本人当前可用的发票，勾选后加入这个草稿。</p>
+        <el-alert
+          v-if="appendFailure"
+          :title="`可用发票没能加载出来：${appendFailure}`"
+          type="error"
+          show-icon
+          :closable="false"
+          class="head-alert"
+        >
+          <el-button size="small" @click="openAppendInvoices">重试</el-button>
+        </el-alert>
+        <el-table
+          v-loading="appendLoading"
+          :data="appendRows"
+          size="small"
+          row-key="id"
+          max-height="420"
+          empty-text="没有可追加的可用发票"
+          @selection-change="(selection: InvoiceRow[]) => (appendSelected = selection)"
+        >
+          <el-table-column type="selection" width="48" />
+          <el-table-column label="开票日期" width="112">
+            <template #default="{ row }">{{ row.issue_date || "—" }}</template>
+          </el-table-column>
+          <el-table-column label="销方" min-width="210">
+            <template #default="{ row }">{{ row.seller_name || "—" }}</template>
+          </el-table-column>
+          <el-table-column label="票号" min-width="180">
+            <template #default="{ row }">
+              <span class="numeric">{{ row.invoice_number || "—" }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="分类" width="76">
+            <template #default="{ row }">{{ row.category || "其他" }}</template>
+          </el-table-column>
+          <el-table-column label="价税合计" width="112" align="right">
+            <template #default="{ row }">
+              <span class="numeric">{{ formatCents(row.total_cents) }}</span>
+            </template>
+          </el-table-column>
+        </el-table>
+        <template #footer>
+          <span class="muted">已勾选 {{ appendSelected.length }} 张</span>
+          <el-button @click="appendOpen = false">取消</el-button>
+          <el-button type="primary" :loading="appendBusy" @click="confirmAppendInvoices">
+            追加所选发票
+          </el-button>
+        </template>
+      </el-dialog>
     </template>
   </div>
 </template>
@@ -875,6 +1004,13 @@ h2 {
 .sub-title {
   margin: 18px 0 8px;
   font-size: 14px;
+}
+
+.sub-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .note {

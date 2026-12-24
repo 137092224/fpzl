@@ -39,6 +39,7 @@ interface EditRow {
   fuel: string;
   transport: string;
   other: string;
+  note: string;
 }
 
 const AMOUNT_KEYS = ["meal", "lodging", "fuel", "transport", "other"] as const;
@@ -52,7 +53,16 @@ const AMOUNT_LABELS: Record<AmountKey, string> = {
 };
 
 function blankRow(): EditRow {
-  return { expense_date: null, project: "", meal: "", lodging: "", fuel: "", transport: "", other: "" };
+  return {
+    expense_date: null,
+    project: "",
+    meal: "",
+    lodging: "",
+    fuel: "",
+    transport: "",
+    other: "",
+    note: "",
+  };
 }
 
 function editRowFromCents(row: DetailRowCents): EditRow {
@@ -65,6 +75,7 @@ function editRowFromCents(row: DetailRowCents): EditRow {
     fuel: toYuan(row.fuel_cents),
     transport: toYuan(row.transport_cents),
     other: toYuan(row.other_cents),
+    note: row.note ?? "",
   };
 }
 
@@ -92,9 +103,18 @@ function rowsToInput(): DetailRowInput[] | string {
       }
       amounts[key] = cents;
     }
-    if (!row.expense_date && !row.project.trim() && AMOUNT_KEYS.every((key) => amounts[key] === 0)) {
+    if (
+      !row.expense_date &&
+      !row.project.trim() &&
+      !row.note.trim() &&
+      AMOUNT_KEYS.every((key) => amounts[key] === 0)
+    ) {
       continue;
     }
+    if (!row.expense_date) return `第 ${index + 1} 行的日期不能为空，请选择费用日期`;
+    if (!row.project.trim()) return `第 ${index + 1} 行的项目不能为空，请填写项目名称`;
+    if (row.project.trim().length > 64) return `第 ${index + 1} 行的项目不能超过 64 个字`;
+    if (row.note.trim().length > 255) return `第 ${index + 1} 行的备注不能超过 255 个字`;
     result.push({
       row_no: result.length + 1,
       expense_date: row.expense_date,
@@ -104,6 +124,7 @@ function rowsToInput(): DetailRowInput[] | string {
       fuel_cents: amounts.fuel,
       transport_cents: amounts.transport,
       other_cents: amounts.other,
+      note: row.note.trim() || null,
     });
   }
   if (result.length === 0) return "明细表还是空的：至少填一行日期、项目和金额，或从 Excel 粘贴进来";
@@ -177,6 +198,7 @@ function syncFromBatch(detail: BatchDetail, keepEditRows = false) {
         fuel_cents: row.fuel_cents,
         transport_cents: row.transport_cents,
         other_cents: row.other_cents,
+        note: row.note,
       }),
     );
   }
@@ -315,9 +337,8 @@ const candidateTable = ref<TableInstance>();
 const boundInvoices = computed(() => {
   if (!batch.value || !activeCell.value) return [];
   const cell = activeCell.value;
-  return batch.value.invoices.filter(
-    (item) => item.cell_match_id === cell.id || cell.invoice_ids.includes(item.invoice_id),
-  );
+  // 只按 cell_match_id 归格：一张票跨多格分摊时 invoice_ids 会在多格出现，按它过滤会重复显示
+  return batch.value.invoices.filter((item) => item.cell_match_id === cell.id);
 });
 
 function allocatedOf(invoiceId: number): number {
@@ -468,7 +489,7 @@ const candidateOf = (row: unknown) => row as CandidateInvoice;
         <el-form-item label="出差事由">
           <el-input
             v-model="form.tripPurpose"
-            maxlength="256"
+            maxlength="255"
             placeholder="如：方案评审"
             style="max-width: 420px"
           />
@@ -509,12 +530,17 @@ const candidateOf = (row: unknown) => row as CandidateInvoice;
         </el-table-column>
         <el-table-column label="项目" min-width="170">
           <template #default="{ row }">
-            <el-input v-model="row.project" maxlength="128" placeholder="如：杭州方案评审" />
+            <el-input v-model="row.project" maxlength="64" placeholder="如：杭州方案评审" />
           </template>
         </el-table-column>
         <el-table-column v-for="key in AMOUNT_KEYS" :key="key" :label="AMOUNT_LABELS[key]" width="118">
           <template #default="{ row }">
             <el-input v-model="row[key]" inputmode="decimal" placeholder="0.00" />
+          </template>
+        </el-table-column>
+        <el-table-column label="备注" min-width="150">
+          <template #default="{ row }">
+            <el-input v-model="row.note" maxlength="255" placeholder="可选" />
           </template>
         </el-table-column>
         <el-table-column label="小计" width="110" align="right">

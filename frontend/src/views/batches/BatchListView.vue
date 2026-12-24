@@ -8,6 +8,7 @@ import { useRouter } from "vue-router";
 import type { BatchSummary } from "@/api";
 import { batchApi } from "@/api";
 import { ApiError, errorText } from "@/api/errors";
+import UserFilterSelect from "@/components/UserFilterSelect.vue";
 import { useAuthStore } from "@/stores/auth";
 import { formatDateTime } from "@/utils/format";
 import { BATCH_STATUS, SOURCE_MODE, VOUCHER_TYPE, batchStatusLabel } from "@/utils/labels";
@@ -21,7 +22,7 @@ const filters = reactive({
   status: "",
   source_mode: "",
   voucher_type: "",
-  userId: "",
+  userId: undefined as number | undefined,
   dates: null as [string, string] | null,
   page: 1,
   pageSize: 20,
@@ -37,7 +38,7 @@ async function load() {
   loading.value = true;
   failure.value = "";
   try {
-    const userId = filters.userId.trim() ? Number(filters.userId.trim()) : undefined;
+    const userId = filters.userId;
     const result = await batchApi.list({
       status: filters.status || undefined,
       source_mode: filters.source_mode || undefined,
@@ -68,7 +69,7 @@ function resetFilters() {
   filters.status = "";
   filters.source_mode = "";
   filters.voucher_type = "";
-  filters.userId = "";
+  filters.userId = undefined;
   filters.dates = null;
   search();
 }
@@ -159,15 +160,7 @@ async function withdraw(row: BatchSummary) {
       >
         <el-option v-for="(label, code) in VOUCHER_TYPE" :key="code" :label="label" :value="code" />
       </el-select>
-      <el-input
-        v-if="all"
-        v-model="filters.userId"
-        placeholder="报销人编号"
-        clearable
-        style="width: 140px"
-        @keyup.enter="search"
-        @clear="search"
-      />
+      <UserFilterSelect v-if="all" v-model="filters.userId" placeholder="报销人" @change="search" />
       <el-date-picker
         v-model="filters.dates"
         type="daterange"

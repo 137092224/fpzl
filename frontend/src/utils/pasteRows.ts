@@ -12,6 +12,7 @@ export interface DetailRowCents {
   fuel_cents: number;
   transport_cents: number;
   other_cents: number;
+  note?: string | null;
 }
 
 export const ROW_AMOUNT_FIELDS = [

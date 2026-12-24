@@ -39,6 +39,7 @@ const meal = reactive({ rate: "", strategy: "A" });
 const travel = reactive({ daily: "" });
 const draft = reactive({ days: 30 });
 const otherPolicy = ref("hold");
+const aiConfidence = reactive({ percent: 90 });
 
 function text(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;
@@ -80,6 +81,8 @@ function applyRule(key: string, value: Record<string, unknown>) {
     draft.days = numberValue(value["days"], 30);
   } else if (key === "buyer.other_policy") {
     otherPolicy.value = text(value["action"], "hold");
+  } else if (key === "ai.confidence_threshold") {
+    aiConfidence.percent = numberValue(value["percent"], 90);
   }
 }
 
@@ -113,6 +116,7 @@ async function save(key: string, value: Record<string, unknown>) {
   try {
     const updated = await adminApi.setRule(key, value);
     rules.value[key] = updated;
+    applyRule(updated.key, updated.value);
     ElMessage.success("规则已保存，对新导入的发票马上生效");
   } catch (caught) {
     ElMessage.error(errorText(caught));
@@ -166,6 +170,14 @@ function saveDraftDays() {
 
 function saveOtherPolicy() {
   void save("buyer.other_policy", { action: otherPolicy.value });
+}
+
+function saveAiConfidence() {
+  if (!Number.isInteger(aiConfidence.percent) || aiConfidence.percent < 0 || aiConfidence.percent > 100) {
+    ElMessage.error("AI 置信度阈值要是 0 到 100 之间的整数（百分数）");
+    return;
+  }
+  void save("ai.confidence_threshold", { percent: aiConfidence.percent });
 }
 
 function addTaxRow() {
@@ -506,6 +518,28 @@ onMounted(() => {
                 >保存</el-button
               >
               <span class="muted small">{{ meta("draft.lock_days") }}</span>
+            </div>
+          </el-form-item>
+
+          <el-form-item label="AI 置信度阈值">
+            <div class="inline-rule">
+              <el-input-number
+                v-model="aiConfidence.percent"
+                :min="0"
+                :max="100"
+                :step="1"
+                :precision="0"
+                controls-position="right"
+                style="width: 130px"
+              />
+              <span class="unit">%，AI 识别置信度低于此值进待复核</span>
+              <el-button
+                type="primary"
+                :loading="saving === 'ai.confidence_threshold'"
+                @click="saveAiConfidence"
+                >保存</el-button
+              >
+              <span class="muted small">{{ meta("ai.confidence_threshold") }}</span>
             </div>
           </el-form-item>
 
