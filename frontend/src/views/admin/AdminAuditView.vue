@@ -102,7 +102,7 @@ function searchAudit() {
   void loadAudit();
 }
 
-function detailText(detail: AuditLogItem["detail"]): string {
+function detailText(detail: unknown): string {
   if (detail === null || detail === undefined || detail === "") return "—";
   return typeof detail === "string" ? detail : JSON.stringify(detail);
 }

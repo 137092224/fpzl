@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 按人筛选：管理员拉用户列表按姓名搜索下拉；财务没有用户列表权限，
 // 不去调会 403 的接口，保留编号输入并说明。管理员拉列表失败也降级为编号输入，不报错卡页面。
-import { onMounted, ref } from "vue";
+import { nextTick, onMounted, ref } from "vue";
 
 import type { UserWithStats } from "@/api";
 import { adminApi } from "@/api";
@@ -39,6 +39,19 @@ function onNumberInput(value: string) {
   const parsed = value.trim() ? Number(value.trim()) : undefined;
   model.value = Number.isInteger(parsed) ? parsed : undefined;
 }
+
+/**
+ * 通知父级按新筛选值刷新。等一拍再发：清空时 el-select / el-input 的 change / clear
+ * 可能赶在 v-model 更新之前触发，父级同步读筛选值会读到旧值、列表不刷新。
+ */
+function emitChange() {
+  void nextTick(() => emit("change"));
+}
+
+function onClear() {
+  model.value = undefined;
+  emitChange();
+}
 </script>
 
 <template>
@@ -50,7 +63,8 @@ function onNumberInput(value: string) {
       clearable
       filterable
       style="width: 200px"
-      @change="emit('change')"
+      @change="emitChange"
+      @clear="onClear"
     >
       <el-option
         v-for="user in users"
@@ -66,9 +80,9 @@ function onNumberInput(value: string) {
         clearable
         style="width: 140px"
         @update:model-value="onNumberInput"
-        @keyup.enter="emit('change')"
-        @change="emit('change')"
-        @clear="emit('change')"
+        @keyup.enter="emitChange"
+        @change="emitChange"
+        @clear="onClear"
       />
       <span class="muted note">
         {{ loadFailed ? "用户列表加载失败，可按编号筛选" : "财务无用户列表权限，请按编号筛选" }}

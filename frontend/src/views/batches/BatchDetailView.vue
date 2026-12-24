@@ -65,7 +65,9 @@ function applyDetail(detail: BatchDetail) {
   batch.value = detail;
   allowanceEdits.value = detail.allowances.map(allowanceEditFrom);
   loanYuan.value = centsToYuan(detail.loan_cents);
-  if (firstLoad) voucherForm.voucher_type = detail.voucher_type;
+  if (firstLoad && (detail.voucher_type === "simaa" || detail.voucher_type === "kingdee")) {
+    voucherForm.voucher_type = detail.voucher_type;
+  }
 }
 
 async function reportFailure(caught: unknown) {
@@ -79,7 +81,7 @@ async function reportFailure(caught: unknown) {
 watch(batchId, () => void load());
 onMounted(async () => {
   void load();
-  const defaults = await loadRuleDefaults(auth.hasRole("finance"));
+  const defaults = await loadRuleDefaults();
   travelRateCents.value = defaults.travelRateCents;
   mealRateCents.value = defaults.mealRateCents;
 });

@@ -19,14 +19,12 @@ import { batchApi, loadRuleDefaults } from "@/api";
 import { ApiError, errorText } from "@/api/errors";
 import CellBoard from "@/components/CellBoard.vue";
 import StatusTag from "@/components/StatusTag.vue";
-import { useAuthStore } from "@/stores/auth";
 import { today } from "@/utils/format";
 import { CELL_STATE, MEAL_STRATEGY, VOUCHER_TYPE } from "@/utils/labels";
 import { centsToYuan, formatCents, yuanToCents } from "@/utils/money";
 import { cellState, parsePasteRows } from "@/utils/pasteRows";
 import type { DetailRowCents } from "@/utils/pasteRows";
 
-const auth = useAuthStore();
 const router = useRouter();
 const route = useRoute();
 
@@ -204,7 +202,9 @@ function syncFromBatch(detail: BatchDetail, keepEditRows = false) {
   }
   if (!keepEditRows && editRows.value.length === 0) editRows.value = [blankRow()];
   form.title = detail.title;
-  form.voucher_type = detail.voucher_type;
+  if (detail.voucher_type === "simaa" || detail.voucher_type === "kingdee") {
+    form.voucher_type = detail.voucher_type;
+  }
   if (detail.meal_rate_cents !== null) form.mealRateYuan = centsToYuan(detail.meal_rate_cents);
   if (detail.meal_strategy === "A" || detail.meal_strategy === "B") form.meal_strategy = detail.meal_strategy;
   form.loanYuan = centsToYuan(detail.loan_cents);
@@ -417,7 +417,7 @@ async function toggleUnvouchered() {
 }
 
 onMounted(async () => {
-  const defaults = await loadRuleDefaults(auth.hasRole("finance"));
+  const defaults = await loadRuleDefaults();
   form.mealRateYuan = centsToYuan(defaults.mealRateCents);
   form.meal_strategy = defaults.mealStrategy;
   // 从批次详情跳过来续编已有草稿：?batch=<id>

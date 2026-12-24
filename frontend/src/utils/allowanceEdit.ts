@@ -20,7 +20,8 @@ export function newAllowanceEdit(kind: AllowanceKind, rateCents: number): Allowa
 
 export function allowanceEditFrom(item: Allowance): AllowanceEdit {
   return {
-    kind: item.kind,
+    // schema 里 kind 是 string；认不出的种类按差旅补贴兜底，页面上可改
+    kind: (["travel", "meal", "lodging_saving"].includes(item.kind) ? item.kind : "travel") as AllowanceKind,
     start_date: item.start_date,
     end_date: item.end_date,
     place: item.place ?? "",

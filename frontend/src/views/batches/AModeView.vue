@@ -166,7 +166,7 @@ async function create() {
 
 onMounted(async () => {
   void loadInvoices();
-  const defaults = await loadRuleDefaults(auth.hasRole("finance"));
+  const defaults = await loadRuleDefaults();
   travelRateCents.value = defaults.travelRateCents;
   mealRateCents.value = defaults.mealRateCents;
 });
