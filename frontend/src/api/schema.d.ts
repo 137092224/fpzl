@@ -20,6 +20,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/rules/defaults": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Rule Defaults
+         * @description 全员只读：餐补日标准、餐补策略、差旅补贴日标准。实时读自 settings_rules，
+         *     财务在后台改完立即生效。
+         */
+        get: operations["rule_defaults_api_v1_rules_defaults_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/login": {
         parameters: {
             query?: never;
@@ -2103,6 +2124,22 @@ export interface components {
             /** Paste Text */
             paste_text?: string | null;
         };
+        /**
+         * RuleDefaults
+         * @description 业务规则的非敏感默认值（口径 C3）：全员登录可读，前端 A/B 模式统一读这里，
+         *     不再对普通员工写死默认值。
+         */
+        RuleDefaults: {
+            /** Meal Rate Cents */
+            meal_rate_cents: number;
+            /**
+             * Meal Strategy
+             * @enum {string}
+             */
+            meal_strategy: "A" | "B";
+            /** Travel Rate Cents */
+            travel_rate_cents: number;
+        };
         /** RulePublic */
         RulePublic: {
             /** Key */
@@ -2299,6 +2336,26 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+        };
+    };
+    rule_defaults_api_v1_rules_defaults_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleDefaults"];
                 };
             };
         };

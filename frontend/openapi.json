@@ -29,6 +29,33 @@
         }
       }
     },
+    "/api/v1/rules/defaults": {
+      "get": {
+        "tags": [
+          "系统"
+        ],
+        "summary": "Rule Defaults",
+        "description": "全员只读：餐补日标准、餐补策略、差旅补贴日标准。实时读自 settings_rules，\n财务在后台改完立即生效。",
+        "operationId": "rule_defaults_api_v1_rules_defaults_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleDefaults"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/auth/login": {
       "post": {
         "tags": [
@@ -7136,6 +7163,34 @@
         },
         "type": "object",
         "title": "RowsIn"
+      },
+      "RuleDefaults": {
+        "properties": {
+          "meal_rate_cents": {
+            "type": "integer",
+            "title": "Meal Rate Cents"
+          },
+          "meal_strategy": {
+            "type": "string",
+            "enum": [
+              "A",
+              "B"
+            ],
+            "title": "Meal Strategy"
+          },
+          "travel_rate_cents": {
+            "type": "integer",
+            "title": "Travel Rate Cents"
+          }
+        },
+        "type": "object",
+        "required": [
+          "meal_rate_cents",
+          "meal_strategy",
+          "travel_rate_cents"
+        ],
+        "title": "RuleDefaults",
+        "description": "业务规则的非敏感默认值（口径 C3）：全员登录可读，前端 A/B 模式统一读这里，\n不再对普通员工写死默认值。"
       },
       "RulePublic": {
         "properties": {
