@@ -7,9 +7,11 @@ import { computed, onMounted, reactive, ref } from "vue";
 import type { AdminStats, AuditLogItem, HistoryImportResult } from "@/api";
 import { adminExtraApi } from "@/api";
 import { errorText } from "@/api/errors";
+import UserFilterSelect from "@/components/UserFilterSelect.vue";
 import { useAuthStore } from "@/stores/auth";
 import { formatBytes, formatDateTime } from "@/utils/format";
 import { BATCH_STATUS, INVOICE_STATUS } from "@/utils/labels";
+import { formatCents } from "@/utils/money";
 
 const auth = useAuthStore();
 const isAdmin = computed(() => auth.hasRole("admin"));
@@ -61,7 +63,7 @@ const monthlyMax = computed(() =>
 const auditFilters = reactive({
   action: "",
   entity_type: "",
-  actorId: "",
+  actorId: undefined as number | undefined,
   dates: null as [string, string] | null,
   page: 1,
   pageSize: 20,
@@ -76,7 +78,7 @@ async function loadAudit() {
   auditLoading.value = true;
   auditFailure.value = "";
   try {
-    const actorId = auditFilters.actorId.trim() ? Number(auditFilters.actorId.trim()) : undefined;
+    const actorId = auditFilters.actorId;
     const result = await adminExtraApi.auditLogs({
       action: auditFilters.action.trim() || undefined,
       entity_type: auditFilters.entity_type.trim() || undefined,
@@ -107,7 +109,7 @@ function detailText(detail: AuditLogItem["detail"]): string {
 
 // ---------------------------------------------------------------- 历史导入（管理员）
 const importFile = ref<File | null>(null);
-const importUserId = ref("");
+const importUserId = ref<number | undefined>(undefined);
 const importBusy = ref(false);
 const importResult = ref<HistoryImportResult | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
@@ -119,9 +121,45 @@ function onFileChange(event: Event) {
 }
 
 const previewColumns = computed(() => {
-  const first = importResult.value?.rows?.[0];
-  return first ? Object.keys(first) : [];
+  const columns: string[] = [];
+  for (const row of importResult.value?.rows ?? []) {
+    for (const key of Object.keys(row)) {
+      if (!columns.includes(key)) columns.push(key);
+    }
+  }
+  return columns;
 });
+
+// 历史导入预览的字段名换成中文；不认识的字段保留原名
+const PREVIEW_LABELS: Record<string, string> = {
+  row: "行号",
+  invoice_number: "发票号码",
+  invoice_code: "发票代码",
+  seller_name: "销方",
+  seller_tax_no: "销方税号",
+  buyer_name: "购方",
+  buyer_tax_no: "购方税号",
+  issue_date: "开票日期",
+  amount_cents: "金额（元）",
+  tax_cents: "税额（元）",
+  total_cents: "价税合计（元）",
+  category: "分类",
+  username: "报销人账号",
+  errors: "错误",
+  error: "错误",
+};
+
+function previewLabel(column: string): string {
+  return PREVIEW_LABELS[column] ?? column;
+}
+
+function previewValue(row: Record<string, unknown>, column: string): string {
+  const value = row[column];
+  if (value === null || value === undefined || value === "") return "—";
+  if (column.endsWith("_cents") && typeof value === "number") return formatCents(value);
+  if (Array.isArray(value)) return value.length ? value.map(String).join("；") : "—";
+  return String(value);
+}
 
 async function runImport(preview: boolean) {
   if (!importFile.value) return ElMessage.error("先选择要导入的 xlsx 文件");
@@ -136,7 +174,7 @@ async function runImport(preview: boolean) {
       return;
     }
   }
-  const userId = importUserId.value.trim() ? Number(importUserId.value.trim()) : undefined;
+  const userId = importUserId.value;
   importBusy.value = true;
   try {
     importResult.value = await adminExtraApi.historyImport(
@@ -256,14 +294,7 @@ onMounted(() => {
           @keyup.enter="searchAudit"
           @clear="searchAudit"
         />
-        <el-input
-          v-model="auditFilters.actorId"
-          placeholder="操作人编号"
-          clearable
-          style="width: 140px"
-          @keyup.enter="searchAudit"
-          @clear="searchAudit"
-        />
+        <UserFilterSelect v-model="auditFilters.actorId" placeholder="操作人" @change="searchAudit" />
         <el-date-picker
           v-model="auditFilters.dates"
           type="daterange"
@@ -342,7 +373,7 @@ onMounted(() => {
         <el-button :icon="UploadFilled" @click="fileInput?.click()">选择 xlsx 文件</el-button>
         <span v-if="importFile" class="numeric">{{ importFile.name }}</span>
         <span v-else class="muted">还没选文件</span>
-        <el-input v-model="importUserId" placeholder="归属用户编号（可选）" clearable style="width: 190px" />
+        <UserFilterSelect v-model="importUserId" placeholder="归属用户（可选）" />
         <el-button :disabled="!importFile" :loading="importBusy" @click="runImport(true)">预览校验</el-button>
         <el-button type="primary" :disabled="!importFile" :loading="importBusy" @click="runImport(false)">
           确认导入
@@ -367,8 +398,16 @@ onMounted(() => {
           size="small"
           class="import-table"
         >
-          <el-table-column v-for="column in previewColumns" :key="column" :label="column" min-width="140">
-            <template #default="{ row }">{{ row[column] ?? "—" }}</template>
+          <el-table-column
+            v-for="column in previewColumns"
+            :key="column"
+            :label="previewLabel(column)"
+            min-width="140"
+            :align="column.endsWith('_cents') ? 'right' : 'left'"
+          >
+            <template #default="{ row }">
+              <span :class="{ numeric: column.endsWith('_cents') }">{{ previewValue(row, column) }}</span>
+            </template>
           </el-table-column>
         </el-table>
         <p v-if="importResult.preview && (importResult.rows ?? []).length > 20" class="muted">

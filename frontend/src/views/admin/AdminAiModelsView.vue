@@ -8,9 +8,10 @@ import { computed, onMounted, reactive, ref } from "vue";
 import type { AiModel, AiModelInput, AiModelTestResult, AiUsageItem } from "@/api";
 import { adminExtraApi } from "@/api";
 import { errorText } from "@/api/errors";
+import UserFilterSelect from "@/components/UserFilterSelect.vue";
 import { formatDateTime } from "@/utils/format";
 
-const CAPABILITIES = ["vision", "text", "ocr", "chat"];
+const CAPABILITIES = ["vision", "text"];
 
 // ---------------------------------------------------------------- 通道列表
 const models = ref<AiModel[]>([]);
@@ -70,7 +71,7 @@ async function testModel(row: AiModel) {
 async function removeModel(row: AiModel) {
   try {
     await ElMessageBox.confirm(
-      `确定删除 AI 通道「${row.name}」（${row.model}）吗？删除后不能恢复，历史用量记录不受影响。`,
+      `确定删除 AI 通道「${row.name}」（${row.model}）吗？删除后不能恢复。已有调用记录的通道禁止删除、只能停用。`,
       "删除 AI 通道",
       {
         type: "warning",
@@ -87,7 +88,7 @@ async function removeModel(row: AiModel) {
     ElMessage.success("已删除");
     await loadModels();
   } catch (caught) {
-    ElMessage.error(errorText(caught));
+    ElMessage.error(`删除失败：${errorText(caught)}。已有调用记录的通道只能停用，请用启用开关停用。`);
   }
 }
 
@@ -143,6 +144,14 @@ async function saveModel() {
   if (!form.name.trim() || !form.provider.trim() || !form.model.trim()) {
     return ElMessage.error("名称、服务商和模型都要填");
   }
+  if (!CAPABILITIES.includes(form.capability)) {
+    return ElMessage.error("能力只能选 vision（看图识别）或 text（文本），请重新选择");
+  }
+  const baseUrl = form.base_url.trim();
+  if (!baseUrl) return ElMessage.error("接口地址不能为空，请填写以 http:// 或 https:// 开头的地址");
+  if (!/^https?:\/\//.test(baseUrl)) {
+    return ElMessage.error("接口地址要以 http:// 或 https:// 开头");
+  }
   if (!editing.value && !form.api_key.trim()) {
     return ElMessage.error("新增通道要填 API 密钥");
   }
@@ -174,7 +183,7 @@ async function saveModel() {
 // ---------------------------------------------------------------- 用量统计
 const usageFilters = reactive({
   dates: null as [string, string] | null,
-  userId: "",
+  userId: undefined as number | undefined,
   modelConfigId: undefined as number | undefined,
   ok: "",
   page: 1,
@@ -196,7 +205,7 @@ async function loadUsage() {
   usageLoading.value = true;
   usageFailure.value = "";
   try {
-    const userId = usageFilters.userId.trim() ? Number(usageFilters.userId.trim()) : undefined;
+    const userId = usageFilters.userId;
     const result = await adminExtraApi.aiUsage({
       date_from: usageFilters.dates?.[0],
       date_to: usageFilters.dates?.[1],
@@ -248,7 +257,7 @@ onMounted(() => {
         <div>
           <h2>模型通道</h2>
           <p class="muted">
-            发票识别走主通道，失败时按优先级切到其他启用通道。密钥只显示末四位，编辑时留空表示不改。
+            发票识别走主通道。第一版不做多模型失败自动切换；已有调用记录的通道禁止删除、只能停用。密钥只显示末四位，编辑时留空表示不改。
           </p>
         </div>
         <div class="head-actions">
@@ -371,14 +380,7 @@ onMounted(() => {
         >
           <el-option v-for="model in models" :key="model.id" :label="model.name" :value="model.id" />
         </el-select>
-        <el-input
-          v-model="usageFilters.userId"
-          placeholder="用户编号"
-          clearable
-          style="width: 130px"
-          @keyup.enter="searchUsage"
-          @clear="searchUsage"
-        />
+        <UserFilterSelect v-model="usageFilters.userId" placeholder="用户" @change="searchUsage" />
         <el-select
           v-model="usageFilters.ok"
           placeholder="结果"
@@ -468,18 +470,18 @@ onMounted(() => {
           <el-input v-model="form.name" maxlength="64" placeholder="如：主力识别通道" />
         </el-form-item>
         <el-form-item label="服务商" required>
-          <el-input v-model="form.provider" maxlength="64" placeholder="如：openai / qwen / 自建网关" />
+          <el-input v-model="form.provider" maxlength="32" placeholder="如：openai / qwen / 自建网关" />
         </el-form-item>
         <el-form-item label="模型" required>
-          <el-input v-model="form.model" maxlength="128" placeholder="模型名" />
+          <el-input v-model="form.model" maxlength="64" placeholder="模型名" />
         </el-form-item>
         <el-form-item label="能力">
-          <el-select v-model="form.capability" allow-create filterable style="width: 200px">
+          <el-select v-model="form.capability" style="width: 200px">
             <el-option v-for="item in CAPABILITIES" :key="item" :label="item" :value="item" />
           </el-select>
         </el-form-item>
-        <el-form-item label="接口地址">
-          <el-input v-model="form.base_url" maxlength="256" placeholder="https://…" />
+        <el-form-item label="接口地址" required>
+          <el-input v-model="form.base_url" maxlength="255" placeholder="https://…" />
         </el-form-item>
         <el-form-item label="API 密钥" :required="!editing">
           <el-input
@@ -492,7 +494,7 @@ onMounted(() => {
         </el-form-item>
         <el-form-item label="优先级">
           <el-input-number v-model="form.priority" :min="0" :max="999" controls-position="right" />
-          <span class="muted small">数字越小越优先（主通道失败时按这个顺序切）</span>
+          <span class="muted small">数字越小越优先（第一版不做失败自动切换，仅作排序参考）</span>
         </el-form-item>
         <el-form-item label="主通道">
           <el-switch v-model="form.is_primary" />

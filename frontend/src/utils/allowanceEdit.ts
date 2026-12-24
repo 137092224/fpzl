@@ -1,5 +1,6 @@
 // 补贴行的编辑态：日标准在页面上按元输入（字符串），提交时换成分。
 import type { Allowance, AllowanceInput, AllowanceKind } from "@/api";
+import { today } from "@/utils/format";
 import { centsToYuan, yuanToCents } from "@/utils/money";
 import { inclusiveDays } from "@/utils/pasteRows";
 
@@ -13,7 +14,8 @@ export interface AllowanceEdit {
 }
 
 export function newAllowanceEdit(kind: AllowanceKind, rateCents: number): AllowanceEdit {
-  return { kind, start_date: null, end_date: null, place: "", days: 1, rateYuan: centsToYuan(rateCents) };
+  const day = today();
+  return { kind, start_date: day, end_date: day, place: "", days: 1, rateYuan: centsToYuan(rateCents) };
 }
 
 export function allowanceEditFrom(item: Allowance): AllowanceEdit {
@@ -47,7 +49,9 @@ export function allowancesToInput(rows: AllowanceEdit[]): AllowanceInput[] | str
     const rate = yuanToCents(row.rateYuan);
     if (rate === null || rate < 0) return `第 ${index + 1} 行补贴的日标准要写成不小于零的金额`;
     if (!Number.isInteger(row.days) || row.days <= 0) return `第 ${index + 1} 行补贴的天数要是正整数`;
-    if (row.start_date && row.end_date && row.end_date < row.start_date) {
+    if (!row.start_date) return `第 ${index + 1} 行补贴的开始日期不能为空，请选择开始日期`;
+    if (!row.end_date) return `第 ${index + 1} 行补贴的结束日期不能为空，请选择结束日期`;
+    if (row.end_date < row.start_date) {
       return `第 ${index + 1} 行补贴的结束日期不能早于开始日期`;
     }
     result.push({

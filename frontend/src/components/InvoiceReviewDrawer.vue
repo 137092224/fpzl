@@ -67,7 +67,13 @@ const title = computed(() => {
   return `发票 #${invoice.value.id} · ${statusLabel(invoice.value.status).label}`;
 });
 const editable = computed(() => invoice.value?.status === "pending_review");
-const canRelease = computed(() => invoice.value?.status === "held" && auth.hasRole("finance"));
+// 被红字发票红冲的票也是 held，但绝不能按抬头异常放行（口径 C6）
+const isRedFlushed = computed(
+  () => invoice.value?.status === "held" && Boolean(invoice.value?.red_flushed_at),
+);
+const canRelease = computed(
+  () => invoice.value?.status === "held" && !isRedFlushed.value && auth.hasRole("finance"),
+);
 // 导入时记下的、要复核的原因
 const reviewReasons = computed(() => {
   const extra = invoice.value?.extra ?? {};
@@ -321,7 +327,15 @@ async function release(kind: "company" | "self") {
         </el-alert>
 
         <el-alert
-          v-if="invoice?.status === 'held'"
+          v-if="isRedFlushed"
+          type="error"
+          show-icon
+          :closable="false"
+          class="review-block"
+          title="该发票已被红字发票红冲，禁止报销"
+        />
+        <el-alert
+          v-else-if="invoice?.status === 'held'"
           type="error"
           show-icon
           :closable="false"
@@ -526,7 +540,7 @@ async function release(kind: "company" | "self") {
               <div class="items-tools">
                 <el-button :icon="Plus" :disabled="!editable || saving" @click="addItem">加一行</el-button>
                 <el-button
-                  :disabled="!editable || saving || !form.items.length || itemSum.differs"
+                  :disabled="!editable || saving || !form.amount.trim() || !form.tax.trim()"
                   @click="fillTotalsAsOneItem"
                 >
                   把合计当成一行明细
