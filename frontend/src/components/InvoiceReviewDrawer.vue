@@ -9,6 +9,12 @@ import { ApiError, invoiceApi } from "@/api";
 import type { InvoiceDetail } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 import { formatCents, centsToYuan, yuanToCents } from "@/utils/money";
+import {
+  invoiceNumberError,
+  isNonVatType,
+  sellerTaxNoError,
+  sellerTaxNoForSubmit,
+} from "@/utils/invoiceReview";
 import { BUYER_KIND, CATEGORIES, PARSE_METHOD, statusLabel } from "@/utils/labels";
 
 const visible = defineModel<boolean>({ default: false });
@@ -102,12 +108,12 @@ const amountRule = (label: string, allowNegative = false) => ({
 const rules: FormRules<typeof form> = {
   invoice_type: [{ required: true, message: "请选择票种", trigger: "change" }],
   invoice_number: [
-    { required: true, message: "请输入发票号码", trigger: "blur" },
     {
+      // 非增值税票（火车票 / 行程单 / 定额票）只查非空；增值税类查 8 位或 20 位纯数字
       validator: (_rule: unknown, value: string, callback: (error?: Error) => void) => {
-        const number = value.trim();
-        if (/^\d{20}$/.test(number) || /^\d{8}$/.test(number)) callback();
-        else callback(new Error("发票号码是 20 位（数电票）或者 8 位（旧式发票），只能有数字"));
+        const error = invoiceNumberError(form.invoice_type, value ?? "");
+        if (error) callback(new Error(error));
+        else callback();
       },
       trigger: "blur",
     },
@@ -123,7 +129,17 @@ const rules: FormRules<typeof form> = {
     },
   ],
   seller_name: [{ required: true, message: "请输入销售方名称", trigger: "blur" }],
-  seller_tax_no: [{ required: true, message: "请输入销售方税号", trigger: "blur" }],
+  seller_tax_no: [
+    {
+      // 非增值税票没有销售方税号，不必填；增值税类必填
+      validator: (_rule: unknown, value: string, callback: (error?: Error) => void) => {
+        const error = sellerTaxNoError(form.invoice_type, value ?? "");
+        if (error) callback(new Error(error));
+        else callback();
+      },
+      trigger: "blur",
+    },
+  ],
   issue_date: [{ required: true, message: "请选择开票日期", trigger: "change" }],
   amount: [amountRule("合计金额"), { required: true, message: "请输入合计金额", trigger: "blur" }],
   tax: [amountRule("合计税额"), { required: true, message: "请输入合计税额", trigger: "blur" }],
@@ -242,7 +258,7 @@ async function submit() {
     invoice_number: form.invoice_number.trim(),
     invoice_code: form.invoice_code.trim() || null,
     seller_name: form.seller_name.trim(),
-    seller_tax_no: form.seller_tax_no.trim(),
+    seller_tax_no: sellerTaxNoForSubmit(form.invoice_type, form.seller_tax_no),
     buyer_name: form.buyer_name.trim() || null,
     buyer_tax_no: form.buyer_tax_no.trim() || null,
     issue_date: form.issue_date,
@@ -380,6 +396,7 @@ async function release(kind: "company" | "self") {
                   allow-create
                   default-first-option
                   style="width: 100%"
+                  @change="formRef?.clearValidate(['invoice_number', 'seller_tax_no'])"
                 >
                   <el-option v-for="type in INVOICE_TYPES" :key="type" :label="type" :value="type" />
                 </el-select>
@@ -411,7 +428,11 @@ async function release(kind: "company" | "self") {
               </el-form-item>
             </el-col>
             <el-col :span="8">
-              <el-form-item label="销售方税号" prop="seller_tax_no">
+              <el-form-item
+                label="销售方税号"
+                prop="seller_tax_no"
+                :required="!isNonVatType(form.invoice_type)"
+              >
                 <el-input v-model="form.seller_tax_no" maxlength="20" />
               </el-form-item>
             </el-col>

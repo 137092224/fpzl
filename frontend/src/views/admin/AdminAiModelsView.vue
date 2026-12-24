@@ -5,7 +5,7 @@ import { Plus, Refresh, Search } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onMounted, reactive, ref } from "vue";
 
-import type { AiModel, AiModelInput, AiModelTestResult, AiUsageItem } from "@/api";
+import type { AiModel, AiModelCreate, AiModelTestResult, AiModelUpdate, AiUsageItem } from "@/api";
 import { adminExtraApi } from "@/api";
 import { errorText } from "@/api/errors";
 import UserFilterSelect from "@/components/UserFilterSelect.vue";
@@ -155,7 +155,7 @@ async function saveModel() {
   if (!editing.value && !form.api_key.trim()) {
     return ElMessage.error("新增通道要填 API 密钥");
   }
-  const body: AiModelInput = {
+  const fields = {
     name: form.name.trim(),
     provider: form.provider.trim(),
     model: form.model.trim(),
@@ -165,11 +165,17 @@ async function saveModel() {
     is_primary: form.is_primary,
     enabled: form.enabled,
   };
-  if (form.api_key.trim()) body.api_key = form.api_key.trim();
   saving.value = true;
   try {
-    if (editing.value) await adminExtraApi.updateAiModel(editing.value.id, body);
-    else await adminExtraApi.createAiModel(body);
+    if (editing.value) {
+      // 编辑时密钥留空表示不改，不传 api_key
+      const body: AiModelUpdate = { ...fields };
+      if (form.api_key.trim()) body.api_key = form.api_key.trim();
+      await adminExtraApi.updateAiModel(editing.value.id, body);
+    } else {
+      const body: AiModelCreate = { ...fields, api_key: form.api_key.trim() };
+      await adminExtraApi.createAiModel(body);
+    }
     ElMessage.success(editing.value ? "通道已保存" : "通道已新增");
     dialogOpen.value = false;
     await loadModels();
