@@ -481,6 +481,31 @@ def test_zero_amount_batch_submit_is_409(client, db):
     assert refused.json()["code"] == "EMPTY_BATCH"
 
 
+def test_b2_all_cells_missing_submit_reports_missing_not_empty(client, db):
+    """AI-0 补修：B2 全格缺票时总额为 0，提交应报 MISSING_INVOICES 而非 EMPTY_BATCH。"""
+    make_user(db, "zhang")
+    headers = headers_of(client, "zhang")
+    batch = create_b2(
+        client,
+        headers,
+        [
+            {
+                "row_no": 1,
+                "expense_date": "2026-09-14",
+                "project": "出差",
+                "lodging_cents": 14000,
+                "transport_cents": 21100,
+            }
+        ],
+    ).json()
+    assert batch["grand_total_cents"] == 0  # 没配上任何票、也无补贴
+    assert batch["missing_cents"] == 14000 + 21100
+    refused = client.post(f"{BASE}/{batch['id']}/submit", headers=headers)
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "MISSING_INVOICES"
+    assert refused.json()["detail"]["missing_cents"] == 14000 + 21100
+
+
 def test_withdraw_return_unarchive_are_idempotent(client, db):
     """P0-3：撤回/退回/撤销归档重复调用成功且只记一次审计。"""
     zhang = make_user(db, "zhang")

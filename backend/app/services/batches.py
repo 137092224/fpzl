@@ -1068,11 +1068,16 @@ def _check_fully_allocated(db: Session, batch: Batch, action: str) -> None:
 
 
 def _check_submittable(db: Session, batch: Batch, action: str) -> None:
-    """提交/归档前统一校验：非 0 元、无缺票、发票全额分摊。"""
+    """提交/归档前统一校验：无缺票、非 0 元、发票全额分摊。
+
+    缺票检查必须在 0 元检查之前：B2 全部格子缺票时 grand_total_cents
+    为 0，若先查 0 元会错报 EMPTY_BATCH，掩盖真正的缺票问题。
+    无缺票的 0 元批次（A 模式空批次、B2 全零明细）仍报 EMPTY_BATCH。
+    """
     recalc(db, batch)
+    _check_missing(db, batch, action)
     if batch.grand_total_cents <= 0:
         raise AppError("EMPTY_BATCH", f"批次金额为 0，不能{action}", 409)
-    _check_missing(db, batch, action)
     _check_fully_allocated(db, batch, action)
 
 

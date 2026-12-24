@@ -99,7 +99,11 @@ def test_classify_transport_keywords():
     assert classify_transport(["数电票普票", "出租车费"]) == "市内交通费"
     assert classify_transport(["地铁乘车"]) == "市内交通费"
     assert classify_transport(["去火车站打车"]) == "市内交通费"  # 市内关键词优先
-    assert classify_transport(["运输服务", "客运服务费"]) == "车船费"  # 判不出的默认车船
+    # 网约车标准项目名、无品牌销方名：未命中长途词时按市内（4 级判定第 3 级）
+    assert classify_transport(["运输服务", "客运服务费"]) == "市内交通费"
+    assert classify_transport(["*运输服务*客运服务费"]) == "市内交通费"
+    assert classify_transport(["某汽车服务有限公司", "*运输服务*客运服务"]) == "市内交通费"
+    assert classify_transport(["运输服务"]) == "车船费"  # 什么都沾不上，兜底车船
 
 
 def test_classify_transport_rideshare_brands_are_city():
@@ -110,6 +114,14 @@ def test_classify_transport_rideshare_brands_are_city():
         assert classify_transport([brand]) == "市内交通费", brand
     for text in ("网约车服务费", "专车服务费", "快车服务费", "顺风车服务费", "共享单车骑行费"):
         assert classify_transport([text]) == "市内交通费", text
+    # 法定销方名不含品牌词时靠通用词命中
+    for seller in (
+        "南京领行科技股份有限公司",
+        "某阳光汽车服务有限公司",
+        "某某出行服务有限公司",
+        "某某用车服务有限公司",
+    ):
+        assert classify_transport([seller, "*运输服务*客运服务费"]) == "市内交通费", seller
 
 
 def test_classify_transport_long_distance_is_not_city():
@@ -119,6 +131,11 @@ def test_classify_transport_long_distance_is_not_city():
     assert classify_transport(["机票", "航空运输服务"]) == "车船费"
     assert classify_transport(["长途客运服务费"]) == "车船费"
     assert classify_transport(["轮渡船票"]) == "车船费"
+    # 子串陷阱：明确长途词必须先于“客运服务费”命中，不能被第 3 级抢走
+    assert classify_transport(["公路客运服务费"]) == "车船费"
+    assert classify_transport(["道路客运服务"]) == "车船费"
+    assert classify_transport(["高速公路通行费"]) == "车船费"
+    assert classify_transport(["水路客运服务费"]) == "车船费"
 
 
 def test_kingdee_rows_balance_to_grand_total():
