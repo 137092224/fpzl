@@ -61,3 +61,54 @@ export const IMPORT_RESULT: Record<string, Label> = {
 export function statusLabel(code: string): Label {
   return INVOICE_STATUS[code] ?? { label: code, type: "info" };
 }
+
+export const BATCH_STATUS: Record<string, Label> = {
+  draft: { label: "草稿", type: "info" },
+  submitted: { label: "已提交", type: "warning" },
+  archived: { label: "已归档", type: "success" },
+};
+
+export function batchStatusLabel(code: string): Label {
+  return BATCH_STATUS[code] ?? { label: code, type: "info" };
+}
+
+export const VOUCHER_TYPE: Record<string, string> = {
+  simaa: "西玛",
+  kingdee: "金蝶",
+};
+
+export const SOURCE_MODE: Record<string, string> = {
+  A: "A 标准模式",
+  B2: "B2 明细表配票",
+};
+
+export const ALLOWANCE_KIND: Record<string, string> = {
+  travel: "差旅补贴",
+  meal: "餐补",
+  lodging_saving: "住宿节约",
+};
+
+export const MEAL_STRATEGY: Record<string, string> = {
+  A: "A：整笔找票",
+  B: "B：标准内记餐补，超出部分找票",
+};
+
+export const OUTPUT_KIND: Record<string, string> = {
+  merged_pdf: "合并发票 PDF",
+  "merged-pdf": "合并发票 PDF",
+  detail_xlsx: "报销明细表",
+  "detail-xlsx": "报销明细表",
+  voucher: "报销单套打",
+};
+
+/** B2 配票格子的状态（docs/06-页面清单.md 2.5）：颜色在页面样式里，这里只定文字 */
+export type CellState = "matched" | "combo" | "allowance" | "missing" | "unvouchered" | "empty";
+
+export const CELL_STATE: Record<CellState, string> = {
+  matched: "已配票",
+  combo: "组合票 / 日期较远",
+  allowance: "无票餐补",
+  missing: "缺票",
+  unvouchered: "无票支出",
+  empty: "无金额",
+};

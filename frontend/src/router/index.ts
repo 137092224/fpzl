@@ -10,12 +10,11 @@ declare module "vue-router" {
     title?: string;
     /** 不用登录就能看 */
     public?: boolean;
-    /** 至少要有其中一种角色才能进。不写就是登录即可 */
+    /** 最低角色（层级判断：财务页管理员也能进）。不写就是登录即可 */
     roles?: Role[];
   }
 }
 
-// 上一片做完、后端已有接口的页面才列进来；还没做的（A 模式、批次、AI 模型等）不做空页面
 const routes: RouteRecordRaw[] = [
   {
     path: "/login",
@@ -41,6 +40,38 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "发票池" },
       },
       {
+        path: "a-mode",
+        name: "a-mode",
+        component: () => import("@/views/batches/AModeView.vue"),
+        meta: { title: "A 标准模式" },
+      },
+      {
+        path: "b2",
+        name: "b2",
+        component: () => import("@/views/batches/B2View.vue"),
+        meta: { title: "B2 明细表配票" },
+      },
+      {
+        path: "batches",
+        name: "batches",
+        component: () => import("@/views/batches/BatchListView.vue"),
+        props: { all: false },
+        meta: { title: "我的批次" },
+      },
+      {
+        path: "batches/all",
+        name: "batches-all",
+        component: () => import("@/views/batches/BatchListView.vue"),
+        props: { all: true },
+        meta: { title: "全部批次", roles: ["finance"] },
+      },
+      {
+        path: "batches/:id",
+        name: "batch-detail",
+        component: () => import("@/views/batches/BatchDetailView.vue"),
+        meta: { title: "批次详情" },
+      },
+      {
         path: "admin/rules",
         name: "admin-rules",
         component: () => import("@/views/admin/AdminRulesView.vue"),
@@ -51,6 +82,18 @@ const routes: RouteRecordRaw[] = [
         name: "admin-users",
         component: () => import("@/views/admin/AdminUsersView.vue"),
         meta: { title: "用户与配额", roles: ["admin"] },
+      },
+      {
+        path: "admin/ai-models",
+        name: "admin-ai-models",
+        component: () => import("@/views/admin/AdminAiModelsView.vue"),
+        meta: { title: "AI 模型", roles: ["admin"] },
+      },
+      {
+        path: "admin/audit",
+        name: "admin-audit",
+        component: () => import("@/views/admin/AdminAuditView.vue"),
+        meta: { title: "审计与统计", roles: ["finance"] },
       },
       {
         path: ":pathMatch(.*)*",
@@ -84,6 +127,7 @@ router.beforeEach(async (to) => {
     return { name: "change-password" };
   }
   const allowed = to.meta.roles;
-  if (allowed && auth.user && !allowed.includes(auth.user.role)) return { name: "invoices" };
+  // 层级判断：roles 写的是最低角色，财务的页面管理员也能进（hasRole 本身就是层级的）
+  if (allowed && auth.user && !allowed.some((role) => auth.hasRole(role))) return { name: "invoices" };
   return true;
 });

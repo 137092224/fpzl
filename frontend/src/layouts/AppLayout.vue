@@ -1,6 +1,17 @@
 <script setup lang="ts">
 // 整体布局：左边菜单按角色显示，顶栏固定显示当前用户、角色和个人空间用量（docs/06-页面清单.md 第 1 节）
-import { ArrowDown, Setting, Tickets, User } from "@element-plus/icons-vue";
+import {
+  ArrowDown,
+  Cpu,
+  DataAnalysis,
+  Document,
+  Files,
+  Grid,
+  List,
+  Setting,
+  Tickets,
+  User,
+} from "@element-plus/icons-vue";
 import { computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
@@ -12,13 +23,24 @@ const auth = useAuthStore();
 const route = useRoute();
 const router = useRouter();
 
-// 还没做的几片（A 模式、批次、AI 模型）不放进菜单，也不做空页面
+// 菜单顺序和可见性按 docs/06-页面清单.md 第 1 节；hasRole 是层级判断，管理员能看到财务的菜单
 const menu = computed(() =>
   [
     { path: "/invoices", title: "发票池", icon: Tickets, show: true },
+    { path: "/a-mode", title: "A 标准模式", icon: Document, show: true },
+    { path: "/b2", title: "B2 明细表配票", icon: Grid, show: true },
+    { path: "/batches", title: "我的批次", icon: List, show: true },
+    { path: "/batches/all", title: "全部批次", icon: Files, show: auth.hasRole("finance") },
     { path: "/admin/rules", title: "规则与待处理", icon: Setting, show: auth.hasRole("finance") },
     { path: "/admin/users", title: "用户与配额", icon: User, show: auth.hasRole("admin") },
+    { path: "/admin/ai-models", title: "AI 模型", icon: Cpu, show: auth.hasRole("admin") },
+    { path: "/admin/audit", title: "审计与统计", icon: DataAnalysis, show: auth.hasRole("finance") },
   ].filter((item) => item.show),
+);
+
+// 批次详情没有自己的菜单项，高亮“我的批次”（全部批次页本身精确匹配优先）
+const activePath = computed(() =>
+  route.path.startsWith("/batches/") && route.path !== "/batches/all" ? "/batches" : route.path,
 );
 
 const storage = computed(() => {
@@ -49,7 +71,7 @@ async function onCommand(command: string | number | object) {
       <div class="brand">
         <el-icon :size="22"><Tickets /></el-icon><span>智票通</span>
       </div>
-      <el-menu :default-active="route.path" router class="layout-menu">
+      <el-menu :default-active="activePath" router class="layout-menu">
         <el-menu-item v-for="item in menu" :key="item.path" :index="item.path">
           <el-icon><component :is="item.icon" /></el-icon>
           <span>{{ item.title }}</span>
