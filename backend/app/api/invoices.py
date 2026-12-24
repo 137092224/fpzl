@@ -13,7 +13,7 @@ from sqlalchemy.orm import selectinload
 from app.api.deps import DB, CurrentUser, Page, PageSize, is_finance, paginate
 from app.audit import client_ip
 from app.core.errors import AppError, forbidden, not_found
-from app.models import Invoice, InvoiceItem, User
+from app.models import Batch, Invoice, InvoiceItem, User
 from app.models.invoice import INVOICE_STATUSES
 from app.parsing.common import image_type
 from app.schemas.common import PageResult
@@ -114,9 +114,7 @@ def list_invoices(
     column = getattr(Invoice, key)
     order = column.desc().nulls_last() if descending else column.asc().nulls_last()
     found = paginate(db, stmt.order_by(order, Invoice.id), page, page_size)
-    return PageResult[InvoiceSummary](
-        items=[InvoiceSummary.model_validate(invoice) for invoice in found["items"]], total=found["total"]
-    )
+    return PageResult[InvoiceSummary](items=to_summaries(db, found["items"]), total=found["total"])
 
 
 @router.get("/summary")  # 要排在 /{invoice_id} 前面，不然会被当成一个票号
@@ -129,7 +127,7 @@ def invoice_summary(db: DB, user: CurrentUser, user_id: int | None = None) -> In
 
 @router.get("/{invoice_id}")
 def get_invoice(invoice_id: int, db: DB, user: CurrentUser) -> InvoiceDetail:
-    return to_detail(load_invoice(db, user, invoice_id))
+    return to_detail(db, load_invoice(db, user, invoice_id))
 
 
 @router.get("/{invoice_id}/file")
@@ -163,7 +161,7 @@ def similar_invoices(invoice_id: int, db: DB, user: CurrentUser) -> PageResult[I
         issue_date=invoice.issue_date,
         exclude_id=invoice.id,
     )
-    return PageResult[InvoiceSummary](items=[InvoiceSummary.model_validate(item) for item in found], total=len(found))
+    return PageResult[InvoiceSummary](items=to_summaries(db, found), total=len(found))
 
 
 @router.patch("/{invoice_id}")
@@ -172,7 +170,7 @@ def update_invoice(invoice_id: int, body: InvoiceUpdate, request: Request, db: D
     changes = body.model_dump(exclude_unset=True)
     if "buyer_kind" in changes and not is_finance(user):
         raise forbidden("只有财务能改抬头类型、放行抬头异常的票")
-    return to_detail(service.update_fields(db, invoice, user, changes, client_ip(request)))
+    return to_detail(db, service.update_fields(db, invoice, user, changes, client_ip(request)))
 
 
 @router.post("/{invoice_id}/review")
@@ -180,7 +178,7 @@ def review_invoice(invoice_id: int, body: ReviewRequest, request: Request, db: D
     invoice = load_invoice(db, user, invoice_id)
     if invoice.status != "pending_review":
         raise AppError("STATE_CONFLICT", "只有待复核的发票需要复核", 409)
-    return to_detail(service.review(db, invoice, user, body, client_ip(request)))
+    return to_detail(db, service.review(db, invoice, user, body, client_ip(request)))
 
 
 @router.delete("/{invoice_id}", status_code=204)
@@ -188,5 +186,22 @@ def delete_invoice(invoice_id: int, request: Request, db: DB, user: CurrentUser,
     service.remove(db, load_invoice(db, user, invoice_id), user, storage, client_ip(request))
 
 
-def to_detail(invoice: Invoice) -> InvoiceDetail:
-    return InvoiceDetail.model_validate(invoice)  # 报销人、复核人的姓名由模型上的属性给出
+def to_summaries(db, invoices: list[Invoice]) -> list[InvoiceSummary]:
+    """列表行，顺带填所属批次号：被锁定的票要显示占着它的批次。"""
+    batch_ids = {invoice.locked_by_batch_id for invoice in invoices if invoice.locked_by_batch_id}
+    batch_nos = (
+        dict(db.execute(select(Batch.id, Batch.batch_no).where(Batch.id.in_(batch_ids))).all()) if batch_ids else {}
+    )
+    summaries = []
+    for invoice in invoices:
+        summary = InvoiceSummary.model_validate(invoice)
+        summary.locked_batch_no = batch_nos.get(invoice.locked_by_batch_id)
+        summaries.append(summary)
+    return summaries
+
+
+def to_detail(db, invoice: Invoice) -> InvoiceDetail:
+    detail = InvoiceDetail.model_validate(invoice)  # 报销人、复核人的姓名由模型上的属性给出
+    if invoice.locked_by_batch_id:
+        detail.locked_batch_no = db.scalar(select(Batch.batch_no).where(Batch.id == invoice.locked_by_batch_id))
+    return detail

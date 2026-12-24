@@ -4,12 +4,14 @@
   staging/<任务号>/manifest.json      导入任务的清单：每个文件的原始文件名、暂存名、哈希、大小、类型
   staging/<任务号>/<暂存名>            上传后、处理完之前的文件。任务结束整个目录删除
   files/<用户号>/<随机名>.<扩展名>      发票原件。文件名是随机的，下载必须经过接口做权限检查（不暴露目录）
+  outputs/<批次号>/<随机名>.<扩展名>    生成的三件套文件。不计入用户配额，过期可清理
 """
 
 import hashlib
 import json
 import os
 import shutil
+import time
 import uuid
 from pathlib import Path
 
@@ -109,6 +111,79 @@ class LocalStorage:
             self.resolve(relative).unlink(missing_ok=True)
         except OSError as exc:
             raise StorageError("删除发票文件失败") from exc
+
+    # ---------------------------------------------------------------- 输出文件
+
+    def save_output(self, batch_id: int, extension: str, data: bytes) -> tuple[str, str]:
+        """保存一个生成的三件套文件。返回（相对 storage_root 的路径, SHA-256）。
+
+        输出不计入用户配额。先写临时名再改名，中途崩了不会留半个文件被当成成品。
+        """
+        folder = self.root / "outputs" / str(batch_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        name = f"{uuid.uuid4().hex}.{extension.lstrip('.')}"
+        target = folder / name
+        temp = folder / f".{name}.tmp"
+        try:
+            temp.write_bytes(data)
+            os.replace(temp, target)
+        except OSError as exc:
+            self.discard(temp)
+            raise StorageError("保存输出文件失败") from exc
+        return f"outputs/{batch_id}/{name}", hashlib.sha256(data).hexdigest()
+
+    def write_output(self, data: bytes, user_id: int, extension: str) -> str:
+        """把生成好的输出文件写到 outputs/<用户号>/ 下。返回相对 outputs 目录的路径。"""
+        folder = self.root / "outputs" / f"u{user_id}"
+        folder.mkdir(parents=True, exist_ok=True)
+        relative = f"u{user_id}/{uuid.uuid4().hex}.{extension.lstrip('.')}"
+        target = self.root / "outputs" / relative
+        try:
+            target.write_bytes(data)
+        except OSError as exc:
+            self.discard(target)
+            raise StorageError("保存输出文件失败") from exc
+        return relative
+
+    def resolve_output(self, relative: str) -> Path:
+        """输出文件的相对路径转绝对路径，并确认它还在 outputs 目录里（防路径穿越）。
+
+        两种相对写法都认：save_output 返回的 outputs/<批次>/<名>，
+        和 write_output 返回的 u<用户>/<名>。"""
+        root = self.root.resolve()
+        base = root if relative.startswith("outputs/") else root / "outputs"
+        path = (base / relative).resolve()
+        if not path.is_relative_to(root / "outputs"):
+            raise StorageError("非法的输出文件路径")
+        return path
+
+    def read_output(self, relative: str) -> bytes:
+        try:
+            return self.resolve_output(relative).read_bytes()
+        except OSError as exc:
+            raise StorageError("读取输出文件失败") from exc
+
+    def delete_output(self, relative: str) -> None:
+        try:
+            self.resolve_output(relative).unlink(missing_ok=True)
+        except OSError as exc:
+            raise StorageError("删除输出文件失败") from exc
+
+    def cleanup_outputs(self, older_than_seconds: float) -> int:
+        """删掉超过时限的输出文件（默认由 worker 每天清 24 小时前的），返回删掉的个数。"""
+        folder = self.root / "outputs"
+        if not folder.is_dir():
+            return 0
+        deadline = time.time() - older_than_seconds
+        removed = 0
+        for path in folder.rglob("*"):
+            if path.is_file() and path.stat().st_mtime < deadline:
+                try:
+                    path.unlink()
+                    removed += 1
+                except OSError:
+                    continue  # 删不掉的下次再试，不因为一个文件卡住整个清理
+        return removed
 
 
 def _extension(kind: str) -> str:

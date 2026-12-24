@@ -99,6 +99,7 @@ class InvoiceSummary(BaseModel):
     user_name: str | None = None  # 报销人姓名
     suspect_duplicate: bool = False  # 有销方和金额相同、日期相近的已报销票（只提示，不拦截）
     locked_by_batch_id: int | None
+    locked_batch_no: str | None = None  # 所属批次号，列表里显示“已被 BX-… 占用”用
     red_flushed_at: datetime | None
     created_at: datetime
     file_kinds: list[str] = Field(default_factory=list)
