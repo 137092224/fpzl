@@ -105,6 +105,44 @@ def test_synthetic_esh_pdf():
     assert (invoice.page_count, invoice.page_width_mm, invoice.page_height_mm) == (1, 210.0, 140.0)
 
 
+def test_red_esh_pdf_is_flagged():
+    """P1-3：PDF 红字发票——合计金额/税额/价税合计的负号（-、－、−）都要认出来，触发 is_red。"""
+    invoice = parse_invoice(esh_pdf(amount="-26.51", tax="-0.80", total="-27.31", upper="负贰拾柒圆叁角壹分"))
+    assert invoice.is_red
+    assert (invoice.amount_cents, invoice.tax_cents, invoice.total_cents) == (-2651, -80, -2731)
+    fullwidth = parse_invoice(esh_pdf(amount="－26.51", tax="－0.80", total="－27.31", upper="负贰拾柒圆叁角壹分"))
+    assert fullwidth.is_red and fullwidth.total_cents == -2731
+
+
+def test_minus_sign_u2212_is_read_as_negative():
+    """P1-3：数学减号 −（U+2212）也要认作负号。合成票用的字体打不出这个字形，
+    所以直接对 extract_fields 喂按行归并好的词，验证正则本身。"""
+    from app.parsing.pdf_text import extract_fields
+    from app.utils.money import to_cents
+
+    rows = [
+        (165.0, [(20, 40, 165.0, "合计"), (250, 290, 165.0, "¥−26.51"), (300, 340, 165.0, "¥−0.80")]),
+        (
+            180.0,
+            [
+                (20, 200, 180.0, "价税合计（大写）负贰拾柒圆叁角壹分"),
+                (200, 260, 180.0, "（小写）¥−27.31"),
+            ],
+        ),
+    ]
+    fields = extract_fields(rows, 396.85)
+    assert fields["合计金额"] == "−26.51" and fields["合计税额"] == "−0.80"
+    assert fields["价税合计(小写)"] == "−27.31"
+    assert (to_cents(fields["合计金额"]), to_cents(fields["价税合计(小写)"])) == (-2651, -2731)
+
+
+def test_tax_free_esh_pdf_treats_star_tax_as_zero():
+    """P1-3：免税/不征税发票税额栏是 "***"，税额按 0 分处理，金额和价税合计照常读。"""
+    invoice = parse_invoice(esh_pdf(amount="26.51", tax="***", total="26.51", upper="贰拾陆圆伍角壹分"))
+    assert (invoice.amount_cents, invoice.tax_cents, invoice.total_cents) == (2651, 0, 2651)
+    assert not invoice.is_red
+
+
 def test_same_invoice_with_different_bytes_still_gives_the_same_number():
     first, second = parse_invoice(esh_pdf()), parse_invoice(esh_pdf(remark="第二次下载"))
     assert first.invoice_number == second.invoice_number == NUMBER

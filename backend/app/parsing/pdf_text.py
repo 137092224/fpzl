@@ -249,12 +249,16 @@ def extract_fields(rows: list, page_h: float) -> dict:
     fields["校验码"] = first(r"校\s*验\s*码\s*[:：]?\s*([\d ]{20,})")
     m = re.search(r"开票日期\s*[:：]?\s*(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", flat_text)
     fields["开票日期"] = f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}" if m else None
-    # 合计行：金额和税额各带一个货币符号，两个数的左右顺序在不同版面上不一样
-    m = re.search(r"合\s*计\s*[¥￥]\s*([\d,]+\.\d{2})\s*[¥￥]\s*([\d,]+\.\d{2})", flat_text)
+    # 合计行：金额和税额各带一个货币符号，两个数的左右顺序在不同版面上不一样。
+    # 红字发票的金额是负数：负号有半角 -、全角 －、数学减号 − 三种写法；免税/不征税发票
+    # 的税额栏印的是 "***"，税额按 0 分处理（见 build_invoice）。
+    _amount = r"[-－−]?[\d,]+\.\d{2}"
+    _tax = rf"(?:{_amount}|\*\*\*)"
+    m = re.search(rf"合\s*计\s*[¥￥]\s*({_amount})\s*[¥￥]\s*({_tax})", flat_text)
     if m is None:
-        m = re.search(r"[¥￥]\s*([\d,]+\.\d{2})\s*[¥￥]\s*([\d,]+\.\d{2})\s*合\s*计", flat_text)
+        m = re.search(rf"[¥￥]\s*({_amount})\s*[¥￥]\s*({_tax})\s*合\s*计", flat_text)
     fields["合计金额"], fields["合计税额"] = (m.group(1), m.group(2)) if m else (None, None)
-    fields["价税合计(小写)"] = first(r"[（(]\s*小写\s*[)）]\s*[:：]?\s*[¥￥]?\s*([\d,]+\.\d{2})")
+    fields["价税合计(小写)"] = first(rf"[（(]\s*小写\s*[)）]\s*[:：]?\s*[¥￥]?\s*({_amount})")
     fields["价税合计(大写)"] = first(rf"[（(]\s*大写\s*[)）]\s*[:：]?\s*[¥￥]?\s*([{UPPER_DIGITS}]+)")
     label_ys = [y for _, y, _, w in flat if NAME_LABEL.match(w)]
     fields.update(parties(flat, min(label_ys) - 20 if header_y is not None and label_ys else None, header_y, footer_y))
@@ -288,6 +292,9 @@ def build_invoice(fields: dict, title: str, page_count: int, width_mm: float, he
             if item.extra.get(key) and key not in extra:
                 extra[key] = item.extra[key]
     total = to_cents(fields.get("价税合计(小写)"))
+    # 免税/不征税发票税额栏是 "***"：to_cents 读不出，税额按 0 分处理，而不是记成缺失
+    raw_tax = fields.get("合计税额")
+    tax_cents = 0 if raw_tax is not None and raw_tax.strip() == "***" else to_cents(raw_tax)
     return ParsedInvoice(
         layout_type="vat_pdf" if code or (number and len(number) == 8) else "esh_pdf",
         invoice_type=_invoice_type(title),
@@ -299,7 +306,7 @@ def build_invoice(fields: dict, title: str, page_count: int, width_mm: float, he
         buyer_tax_no=fields.get("购买方税号"),
         issue_date=parse_date(fields.get("开票日期")),
         amount_cents=to_cents(fields.get("合计金额")),
-        tax_cents=to_cents(fields.get("合计税额")),
+        tax_cents=tax_cents,
         total_cents=total,
         total_in_words=fields.get("价税合计(大写)"),
         is_red=total is not None and total < 0,

@@ -77,6 +77,24 @@ def test_list_shows_only_your_own_invoices(client, db, storage):
     assert client.get(BASE, headers=headers_of(client, "zhang"), params={"user_id": li.id}).status_code == 403
 
 
+def test_employee_can_pass_own_user_id_but_not_others(client, db, storage):
+    """口径 C2：员工传 user_id == 自己时放行（200），传他人时 403；汇总接口同理。"""
+    zhang, li = make_user(db, "zhang"), make_user(db, "li")
+    import_files(db, storage, zhang, [("a.pdf", esh_pdf())])
+    import_files(db, storage, li, [("b.pdf", esh_pdf(number=OTHER_NUMBER))])
+    headers = headers_of(client, "zhang")
+
+    own = client.get(BASE, headers=headers, params={"user_id": zhang.id})
+    assert own.status_code == 200
+    assert [item["invoice_number"] for item in own.json()["items"]] == [NUMBER]
+    assert client.get(BASE, headers=headers, params={"user_id": li.id}).status_code == 403
+
+    summary = client.get(f"{BASE}/summary", headers=headers, params={"user_id": zhang.id})
+    assert summary.status_code == 200
+    assert summary.json()["available"] == 1
+    assert client.get(f"{BASE}/summary", headers=headers, params={"user_id": li.id}).status_code == 403
+
+
 def test_list_rows_say_whose_invoice_it_is(client, db, storage):
     """财务看全公司的票时，要能分清是谁的：每一行带报销人姓名。"""
     zhang = make_user(db, "zhang", name="张三")
@@ -289,6 +307,24 @@ def test_finance_releases_an_invoice_held_for_its_buyer_title(client, db, storag
     released = client.patch(f"{BASE}/{invoice.id}", headers=headers_of(client, "fin"), json={"buyer_kind": "company"})
     assert released.status_code == 200
     assert (released.json()["status"], released.json()["buyer_kind"]) == ("available", "company")
+
+
+def test_red_flushed_invoice_cannot_be_released_by_changing_buyer_kind(client, db, storage):
+    """P2-3 / 口径 C6：被红冲的票禁止通过改抬头从 held 放回 available，返回 409。"""
+    user = make_user(db, "zhang")
+    make_user(db, "fin", role="finance")
+    invoice = import_files(
+        db, storage, user, [("a.pdf", esh_pdf(buyer="别家公司", buyer_id=SELLER_ID))], company=COMPANY
+    )["a.pdf"]
+    assert (invoice.status, invoice.buyer_kind) == ("held", "other")
+    invoice.red_flushed_at = datetime(2026, 12, 20, tzinfo=UTC)  # 已被红字发票冲掉
+    db.commit()
+
+    response = client.patch(f"{BASE}/{invoice.id}", headers=headers_of(client, "fin"), json={"buyer_kind": "company"})
+    assert (response.status_code, response.json()["code"]) == (409, "STATE_CONFLICT")
+    assert "已被红冲" in response.json()["message"]
+    db.refresh(invoice)
+    assert (invoice.status, invoice.buyer_kind) == ("held", "other")
 
 
 def test_manual_entry_is_reviewed_into_an_available_invoice(client, db, storage):

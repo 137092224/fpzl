@@ -58,6 +58,14 @@ def update_fields(db: Session, invoice: Invoice, actor: User, changes: dict, ip:
     if "remark" in changes:
         invoice.remark = changes["remark"]
     if "buyer_kind" in changes:
+        # 口径 C6：被红冲的票（red_flushed_at 非空）禁止通过改抬头从 held 放回 available，
+        # 前端也不展示放行按钮；只能由财务另外处理
+        if (
+            invoice.red_flushed_at is not None
+            and invoice.status == "held"
+            and changes["buyer_kind"] in ("company", "self")
+        ):
+            raise AppError("STATE_CONFLICT", "该发票已被红冲，不能通过修改抬头放回可用", 409)
         invoice.buyer_kind = changes["buyer_kind"]
         if invoice.status == "held" and changes["buyer_kind"] in ("company", "self"):
             invoice.status = "available"

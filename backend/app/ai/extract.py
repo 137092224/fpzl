@@ -170,14 +170,18 @@ def _render_pdf_first_page(file_path: Path) -> bytes:
 
 
 def parse_ai_json(content: str) -> dict:
-    """模型输出 → dict。容错：剥 markdown 代码块、前后多余文字，只取第一个 JSON 对象。"""
+    """模型输出 → dict。容错：剥 markdown 代码块、前后多余文字，只取第一个 JSON 对象。
+
+    用 JSONDecoder.raw_decode 从首个 "{" 开始解析：模型在 JSON 后附带的文字里
+    可能含有 "}"，旧的 rfind("}") 会把那些文字也吞进 JSON 导致解析失败。
+    """
     text = (content or "").strip()
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE)
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
+    start = text.find("{")
+    if start < 0:
         raise AiExtractError("AI 返回的内容里没有 JSON")
     try:
-        data = json.loads(text[start : end + 1])
+        data, _ = json.JSONDecoder().raw_decode(text[start:])
     except json.JSONDecodeError as exc:
         raise AiExtractError("AI 返回的 JSON 无法解析") from exc
     if not isinstance(data, dict):

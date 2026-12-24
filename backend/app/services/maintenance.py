@@ -53,15 +53,34 @@ def expire_draft_locks(db: Session, now: datetime | None = None) -> int:
     batch.draft_expired 审计，操作人记批次主人。
     """
     now = now or datetime.now(UTC)
-    expired = list(
+    # 并发安全：FOR UPDATE SKIP LOCKED 抢过期票（正被别的事务处理、比如提交中的票直接跳过），
+    # 释放前再锁住对应的 Batch 行并复核 batch.status == "draft"。提交/归档的批次哪怕锁已过期，
+    # 对应的票也不在这里释放，避免把已提交/已归档的发票误解锁回 available。
+    candidates = list(
         db.scalars(
-            select(Invoice).where(
+            select(Invoice)
+            .where(
                 Invoice.status == "draft_locked",
                 Invoice.lock_expires_at.is_not(None),
                 Invoice.lock_expires_at <= now,
             )
+            .with_for_update(skip_locked=True)
         )
     )
+    expired = []
+    for invoice in candidates:
+        batch_id = invoice.locked_by_batch_id
+        if batch_id is None:
+            expired.append(invoice)
+            continue
+        batch = db.execute(select(Batch).where(Batch.id == batch_id).with_for_update()).scalar_one_or_none()
+        if batch is None or batch.status != "draft":
+            continue
+        # 锁住两行之后再复核一次发票状态：提交方若抢先改了状态，这里看到的就是最新值
+        db.refresh(invoice)
+        if invoice.status != "draft_locked" or invoice.lock_expires_at is None or invoice.lock_expires_at > now:
+            continue
+        expired.append(invoice)
     if not expired:
         return 0
     by_batch: dict[int, list[Invoice]] = {}

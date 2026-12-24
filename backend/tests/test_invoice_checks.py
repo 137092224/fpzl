@@ -96,6 +96,67 @@ def test_personal_buyer_id_only_warns():
     assert result.warnings
 
 
+def test_non_vat_ticket_relaxes_tax_id_buyer_and_number_rules():
+    """P2-3：火车票/行程单/定额票放宽销方税号、购买方与 8/20 位票号的强制要求。"""
+    train = valid_fields(
+        invoice_type="火车票",
+        invoice_number="E123456789",  # 非 8/20 位的凭据号
+        seller_tax_no=None,
+        buyer_name=None,
+        buyer_tax_no=None,
+    )
+    assert check_invoice(train, TODAY).ok
+    itinerary = valid_fields(
+        invoice_type="行程单",
+        invoice_number="123456",  # 6 位也不拦
+        seller_tax_no="12345",  # 格式不对也不拦
+        buyer_name=None,
+        buyer_tax_no=None,
+    )
+    assert check_invoice(itinerary, TODAY).ok
+    quota = valid_fields(
+        invoice_type="定额票",
+        invoice_number="D20260211001",
+        seller_tax_no=None,
+        buyer_name=None,
+        buyer_tax_no=None,
+    )
+    assert check_invoice(quota, TODAY).ok
+
+
+def test_non_vat_ticket_still_requires_number_date_and_amounts():
+    """P2-3：放宽之后仍保留非空票号或凭据号、开票日期、金额勾稽和明细合计校验。"""
+    no_number = valid_fields(
+        invoice_type="火车票", invoice_number=None, seller_tax_no=None, buyer_name=None, buyer_tax_no=None
+    )
+    assert "票号或凭据号缺失" in check_invoice(no_number, TODAY).problems
+    assert (
+        "开票日期缺失"
+        in check_invoice(
+            valid_fields(
+                invoice_type="行程单", issue_date=None, seller_tax_no=None, buyer_name=None, buyer_tax_no=None
+            ),
+            TODAY,
+        ).problems
+    )
+    wrong_total = valid_fields(
+        invoice_type="定额票", total_cents=9999, seller_tax_no=None, buyer_name=None, buyer_tax_no=None
+    )
+    assert "金额加税额不等于价税合计" in " ".join(check_invoice(wrong_total, TODAY).problems)
+    assert "明细行金额合计" in " ".join(
+        check_invoice(
+            valid_fields(
+                invoice_type="火车票",
+                items=[item(amount=2600)],
+                seller_tax_no=None,
+                buyer_name=None,
+                buyer_tax_no=None,
+            ),
+            TODAY,
+        ).problems
+    )
+
+
 def test_zero_total_is_a_problem():
     zero = valid_fields(amount_cents=0, tax_cents=0, total_cents=0, total_in_words=None, items=[])
     assert "价税合计必须大于零" in check_invoice(zero, TODAY).problems
