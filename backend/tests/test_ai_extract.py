@@ -130,6 +130,13 @@ def test_parse_ai_json_tolerates_fences_and_prose():
         parse_ai_json('{"a": }')
 
 
+def test_parse_ai_json_ignores_braces_after_the_object():
+    """P1-3：模型在 JSON 后附带含 "}" 的文字时，raw_decode 只取第一个完整对象，不解析失败。"""
+    assert parse_ai_json('{"a": 1} 以上是结果，注意 } 不要漏了') == {"a": 1}
+    assert parse_ai_json('结果：{"a": {"b": 2}} 后面还有 } 和 { 这样的符号') == {"a": {"b": 2}}
+    assert parse_ai_json('{"a": "含 } 的字符串"} 尾巴 }') == {"a": "含 } 的字符串"}
+
+
 def test_fields_from_ai_coerces_and_scrubs():
     fields, confidence, category = fields_from_ai(
         ai_payload(
@@ -192,7 +199,8 @@ def test_photo_recognized_by_ai(db, storage, monkeypatch):
     assert item.result == "ok", item.message
     invoice = db.get(Invoice, item.invoice_id)
     assert (invoice.status, invoice.parse_method, invoice.ai_confidence) == ("available", "ai", 97)
-    assert (invoice.category, invoice.category_source) == ("交通", "ai")
+    # 口径 C6：规则分类优先于 AI 分类——这里税收分类简称已命中“交通”，来源记 tax_class 而不是 ai
+    assert (invoice.category, invoice.category_source) == ("交通", "tax_class")
     assert invoice.total_cents == 2731 and invoice.fingerprint == f"ELEC:{NUMBER}"
     usage = db.scalars(select(AiUsageLog)).one()
     assert (usage.ok, usage.input_tokens, usage.output_tokens, usage.invoice_id) == (
@@ -212,6 +220,49 @@ def test_scan_pdf_recognized_by_ai(db, storage, monkeypatch):
     assert item.result == "ok", item.message
     invoice = db.get(Invoice, item.invoice_id)
     assert (invoice.layout_type, invoice.parse_method) == ("image", "ai")
+
+
+def test_ai_category_is_only_a_fallback_when_no_rule_matches(db, storage, monkeypatch):
+    """口径 C6：规则（税收分类/关键词）未命中时，才用合法的 AI 分类兜底，来源记 ai。"""
+    user = make_user(db, "zhang", name="张三")
+    rules.seed(db, user.id)
+    setup_channel(db)
+    payload = ai_payload(
+        category="交通",
+        items=[
+            {
+                "name": "云服务费",
+                "tax_category": "信息系统增值服务",
+                "tax_rate": "6%",
+                "amount_cents": 2651,
+                "tax_cents": 80,
+            }
+        ],
+    )
+    mock_ai(monkeypatch, json.dumps(payload, ensure_ascii=False))
+    item = upload_and_run(db, user, storage, jpeg_bytes())
+    assert item.result == "ok", item.message
+    invoice = db.get(Invoice, item.invoice_id)
+    assert (invoice.category, invoice.category_source) == ("交通", "ai")
+
+
+def test_ai_red_invoice_is_not_stored(db, storage, monkeypatch):
+    """口径 C6 / R15：AI 识别出的红字发票（金额或价税合计为负）不入池，用量照常记。"""
+    user = make_user(db, "zhang", name="张三")
+    rules.seed(db, user.id)
+    setup_channel(db)
+    mock_ai(
+        monkeypatch,
+        json.dumps(ai_payload(amount_cents=-2651, tax_cents=-80, total_cents=-2731), ensure_ascii=False),
+    )
+    item = upload_and_run(db, user, storage, jpeg_bytes())
+    assert (item.result, item.invoice_id) == ("red_invoice", None)
+    assert "红字发票不入池" in item.message
+    assert db.scalar(select(Invoice.id)) is None
+    usage = db.scalars(select(AiUsageLog)).one()
+    assert usage.ok is True
+    db.refresh(user)
+    assert user.storage_used_bytes == 0
 
 
 def test_low_confidence_goes_to_review(db, storage, monkeypatch):

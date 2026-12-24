@@ -47,9 +47,10 @@ def load_invoice(db, user: User, invoice_id: int) -> Invoice:
 
 def visible_to(user: User, user_id: int | None) -> list:
     """谁能看哪些票，列表和汇总共用这一条规则。
-    员工只能看自己的；财务和管理员默认看所有人的，指定了 user_id 就只看这个人的。"""
+    员工只能看自己的；财务和管理员默认看所有人的，指定了 user_id 就只看这个人的。
+    口径 C2：普通员工传 user_id == 自己时放行（与 batches.py 一致），仅传他人时 403。"""
     if user_id is not None:
-        if not is_finance(user):
+        if not is_finance(user) and user_id != user.id:
             raise forbidden("只有财务能查看别人的发票")
         return [Invoice.user_id == user_id]
     if not is_finance(user):

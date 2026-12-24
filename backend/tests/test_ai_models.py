@@ -17,13 +17,8 @@ MASTER = "test-master-key-0123456789"
 
 
 @pytest.fixture(autouse=True)
-def _router_and_master(monkeypatch):
-    """main.py 由协调者整合路由；整合前测试自己把路由挂上，整合后不重复挂。"""
-    from app.api import admin_extra
-    from app.main import app
-
-    if not any(getattr(route, "path", "").startswith(MODELS) for route in app.routes):
-        app.include_router(admin_extra.router, prefix="/api/v1")
+def _master_key(monkeypatch):
+    """每个测试用固定的主密钥；路由由 main.py 统一挂，不再这里重复挂（会报 Duplicate Operation ID）。"""
     monkeypatch.setattr(get_settings(), "ai_master_key", MASTER)
     yield
     ai_client.TRANSPORT = None

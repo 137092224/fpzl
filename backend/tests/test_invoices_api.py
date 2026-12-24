@@ -77,6 +77,24 @@ def test_list_shows_only_your_own_invoices(client, db, storage):
     assert client.get(BASE, headers=headers_of(client, "zhang"), params={"user_id": li.id}).status_code == 403
 
 
+def test_employee_can_pass_own_user_id_but_not_others(client, db, storage):
+    """口径 C2：员工传 user_id == 自己时放行（200），传他人时 403；汇总接口同理。"""
+    zhang, li = make_user(db, "zhang"), make_user(db, "li")
+    import_files(db, storage, zhang, [("a.pdf", esh_pdf())])
+    import_files(db, storage, li, [("b.pdf", esh_pdf(number=OTHER_NUMBER))])
+    headers = headers_of(client, "zhang")
+
+    own = client.get(BASE, headers=headers, params={"user_id": zhang.id})
+    assert own.status_code == 200
+    assert [item["invoice_number"] for item in own.json()["items"]] == [NUMBER]
+    assert client.get(BASE, headers=headers, params={"user_id": li.id}).status_code == 403
+
+    summary = client.get(f"{BASE}/summary", headers=headers, params={"user_id": zhang.id})
+    assert summary.status_code == 200
+    assert summary.json()["available"] == 1
+    assert client.get(f"{BASE}/summary", headers=headers, params={"user_id": li.id}).status_code == 403
+
+
 def test_list_rows_say_whose_invoice_it_is(client, db, storage):
     """财务看全公司的票时，要能分清是谁的：每一行带报销人姓名。"""
     zhang = make_user(db, "zhang", name="张三")
@@ -291,6 +309,24 @@ def test_finance_releases_an_invoice_held_for_its_buyer_title(client, db, storag
     assert (released.json()["status"], released.json()["buyer_kind"]) == ("available", "company")
 
 
+def test_red_flushed_invoice_cannot_be_released_by_changing_buyer_kind(client, db, storage):
+    """P2-3 / 口径 C6：被红冲的票禁止通过改抬头从 held 放回 available，返回 409。"""
+    user = make_user(db, "zhang")
+    make_user(db, "fin", role="finance")
+    invoice = import_files(
+        db, storage, user, [("a.pdf", esh_pdf(buyer="别家公司", buyer_id=SELLER_ID))], company=COMPANY
+    )["a.pdf"]
+    assert (invoice.status, invoice.buyer_kind) == ("held", "other")
+    invoice.red_flushed_at = datetime(2026, 12, 20, tzinfo=UTC)  # 已被红字发票冲掉
+    db.commit()
+
+    response = client.patch(f"{BASE}/{invoice.id}", headers=headers_of(client, "fin"), json={"buyer_kind": "company"})
+    assert (response.status_code, response.json()["code"]) == (409, "STATE_CONFLICT")
+    assert "已被红冲" in response.json()["message"]
+    db.refresh(invoice)
+    assert (invoice.status, invoice.buyer_kind) == ("held", "other")
+
+
 def test_manual_entry_is_reviewed_into_an_available_invoice(client, db, storage):
     user = make_user(db, "zhang")
     invoice = import_files(db, storage, user, [("c.jpg", photo())])["c.jpg"]
@@ -343,6 +379,41 @@ def test_review_detects_an_invoice_that_is_already_in_the_pool(client, db, stora
         json={"fields": {**VALID_FIELDS, "invoice_number": NUMBER}},
     )
     assert (response.status_code, response.json()["code"]) == (409, "STATE_CONFLICT")
+
+
+TRAIN_FIELDS = {
+    "invoice_type": "火车票",
+    "invoice_number": "E123456789",
+    "seller_name": "中国铁路",
+    "seller_tax_no": None,
+    "buyer_name": None,
+    "buyer_tax_no": None,
+    "issue_date": "2026-02-11",
+    "amount_cents": 2651,
+    "tax_cents": 0,
+    "total_cents": 2651,
+    "total_in_words": "贰拾陆圆伍角壹分",
+    "items": [{"name": "车票", "tax_category": None, "tax_rate": None, "amount_cents": 2651, "tax_cents": 0}],
+}
+
+
+def test_review_of_a_train_ticket_uses_a_nonvat_fingerprint(client, db, storage):
+    """P1：非增值税票（火车票）复核时按 NONVAT:类型:票号写指纹，不再写 None 报错；
+    第二张同票号的票复核时返回 409。"""
+    user = make_user(db, "zhang")
+    headers = headers_of(client, "zhang")
+    first = import_files(db, storage, user, [("t1.jpg", photo())])["t1.jpg"]
+    reviewed = client.post(f"{BASE}/{first.id}/review", headers=headers, json={"fields": TRAIN_FIELDS})
+    assert reviewed.status_code == 200, reviewed.text
+    assert (reviewed.json()["status"], reviewed.json()["invoice_number"]) == ("available", "E123456789")
+    db.refresh(first)
+    assert first.fingerprint == "NONVAT:火车票:E123456789"
+
+    second = import_files(db, storage, user, [("t2.jpg", photo() + b"\x00")])["t2.jpg"]
+    clash = client.post(f"{BASE}/{second.id}/review", headers=headers, json={"fields": TRAIN_FIELDS})
+    assert (clash.status_code, clash.json()["code"]) == (409, "STATE_CONFLICT")
+    db.refresh(second)
+    assert second.status == "pending_review"
 
 
 def test_reviewed_invoice_with_another_buyer_is_held(client, db, storage):

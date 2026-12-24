@@ -12,6 +12,8 @@ from app.utils.money import normalize_upper, to_chinese_upper
 
 NUMBER_LENGTHS = {20, 8}  # 数电票 20 位号码；旧式发票 8 位号码加 10 或 12 位发票代码
 LEGACY_TAX_ID_LENGTHS = (15, 17, 20)  # 三证合一之前的税号没有统一的校验位算法
+# 非增值税票据：火车票、行程单、定额票没有规范的销方税号/购买方税号，票号也不是 8/20 位
+NON_VAT_TYPES = ("火车票", "行程单", "定额票")
 OTHER_CATEGORY = "其他"
 
 
@@ -26,27 +28,37 @@ class CheckResult:
 
 
 def check_invoice(fields: InvoiceFields, today: date | None = None) -> CheckResult:
-    """R3：金额勾稽、税号校验位、票号位数、开票日期、购买方信息。任何一条不过都要人工复核。"""
+    """R3：金额勾稽、税号校验位、票号位数、开票日期、购买方信息。任何一条不过都要人工复核。
+
+    非增值税票据（火车票、行程单、定额票）放宽：不强制销方税号、购买方信息和 8/20 位
+    票号，只要求票号或凭据号非空；开票日期、金额勾稽和明细合计校验照常，避免员工无法复核。
+    """
     today = today or date.today()
     result = CheckResult()
     problems = result.problems
+    non_vat = fields.invoice_type in NON_VAT_TYPES
 
     number = (fields.invoice_number or "").strip()
-    if not number.isdigit() or len(number) not in NUMBER_LENGTHS:
+    if non_vat:
+        if not number:
+            problems.append("票号或凭据号缺失")
+    elif not number.isdigit() or len(number) not in NUMBER_LENGTHS:
         problems.append("发票号码缺失或位数不对（数电票 20 位，旧式发票 8 位）")
     elif len(number) == 8 and not (fields.invoice_code or "").strip():
         problems.append("旧式发票缺少发票代码")
 
     if not (fields.seller_name or "").strip():
         problems.append("销售方名称缺失")
+    # 非增值税票据不强制销方税号，也不校验其格式
     seller_tax_no = (fields.seller_tax_no or "").strip().upper()
-    if not seller_tax_no:
-        problems.append("销售方税号缺失")
-    elif len(seller_tax_no) == 18:
-        if not uscc_valid(seller_tax_no):
-            problems.append("销售方税号校验位不对")
-    elif len(seller_tax_no) not in LEGACY_TAX_ID_LENGTHS or not seller_tax_no.isalnum():
-        problems.append("销售方税号格式不对")
+    if not non_vat:
+        if not seller_tax_no:
+            problems.append("销售方税号缺失")
+        elif len(seller_tax_no) == 18:
+            if not uscc_valid(seller_tax_no):
+                problems.append("销售方税号校验位不对")
+        elif len(seller_tax_no) not in LEGACY_TAX_ID_LENGTHS or not seller_tax_no.isalnum():
+            problems.append("销售方税号格式不对")
 
     if fields.issue_date is None:
         problems.append("开票日期缺失")
@@ -77,19 +89,25 @@ def check_invoice(fields: InvoiceFields, today: date | None = None) -> CheckResu
         if normalize_upper(fields.total_in_words) != normalize_upper(to_chinese_upper(total)):
             problems.append("价税合计的大写和小写不一致")
 
-    buyer_name, buyer_tax_no = (fields.buyer_name or "").strip(), (fields.buyer_tax_no or "").strip()
-    if not buyer_name and not buyer_tax_no:
-        problems.append("购买方信息缺失")
-    if len(buyer_tax_no) == 18 and not uscc_valid(buyer_tax_no.upper()):
-        result.warnings.append("购买方税号不是有效的统一社会信用代码（购买方是个人的话属正常）")
+    if not non_vat:
+        buyer_name, buyer_tax_no = (fields.buyer_name or "").strip(), (fields.buyer_tax_no or "").strip()
+        if not buyer_name and not buyer_tax_no:
+            problems.append("购买方信息缺失")
+        if len(buyer_tax_no) == 18 and not uscc_valid(buyer_tax_no.upper()):
+            result.warnings.append("购买方税号不是有效的统一社会信用代码（购买方是个人的话属正常）")
     return result
 
 
-def make_fingerprint(number: str | None, code: str | None) -> str | None:
+def make_fingerprint(number: str | None, code: str | None, invoice_type: str | None = None) -> str | None:
     """R1 的防重依据。数电票：ELEC:号码；旧式票：VAT:代码:号码。
-    号码读不出、或者旧式票缺发票代码时返回 None，调用方改用文件哈希（IMG:哈希）。"""
+    非增值税票（火车票、行程单、定额票）没有 8/20 位数字票号，用 NONVAT:类型:票号做指纹，
+    长度截到指纹列的 80 字符以内。号码读不出、或者旧式票缺发票代码时返回 None，
+    调用方改用文件哈希（IMG:哈希）。"""
     number = (number or "").strip()
     code = (code or "").strip()
+    if invoice_type in NON_VAT_TYPES and number:
+        fingerprint = f"NONVAT:{invoice_type}:{number}"
+        return fingerprint if len(fingerprint) <= 80 else fingerprint[:80]
     if not number.isdigit():
         return None
     if code:

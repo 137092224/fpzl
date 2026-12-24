@@ -160,6 +160,39 @@ def test_unexpired_and_submitted_locks_untouched(db):
     assert fresh.status == "draft_locked" and submitted.status == "submitted_locked"
 
 
+def test_expired_lock_is_not_released_when_its_batch_is_no_longer_draft(db):
+    """P0-5：锁已过期，但批次已提交/归档时不释放——发票仍被该批次占用，绑定也不释放。"""
+    user = make_user(db, "zhang")
+    invoice = make_invoice(db, user)
+    batch = make_batch(db, user, invoice=2731)
+    mapping = lock(db, invoice, batch, 2731, NOW - timedelta(days=1))
+    batch.status = "submitted"  # 提交后锁的过期时间还在，但这张票已随批次提交，不能误解锁
+    db.commit()
+
+    assert maintenance.expire_draft_locks(db, now=NOW) == 0
+    db.refresh(invoice)
+    db.refresh(mapping)
+    db.refresh(batch)
+    assert invoice.status == "draft_locked"
+    assert invoice.locked_by_batch_id == batch.id and invoice.lock_expires_at is not None
+    assert mapping.released_at is None
+    assert batch.invoice_total_cents == 2731  # 汇总不动
+    assert db.scalar(select(AuditLog).where(AuditLog.action == "batch.draft_expired")) is None
+
+
+def test_expired_lock_is_not_released_when_its_batch_is_archived(db):
+    user = make_user(db, "zhang")
+    invoice = make_invoice(db, user)
+    batch = make_batch(db, user, invoice=2731)
+    lock(db, invoice, batch, 2731, NOW - timedelta(days=1))
+    batch.status = "archived"
+    db.commit()
+
+    assert maintenance.expire_draft_locks(db, now=NOW) == 0
+    db.refresh(invoice)
+    assert invoice.status == "draft_locked"
+
+
 # ---------------------------------------------------------------- 输出清理
 
 

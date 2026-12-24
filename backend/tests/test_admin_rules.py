@@ -133,3 +133,25 @@ def test_changed_category_map_applies_to_new_imports(client, db, storage):
 
     second = import_one(db, storage, zhang, [("2.pdf", esh_pdf(number=OTHER_NUMBER))])
     assert (second.category, second.category_source) == ("住宿", "tax_class")
+
+
+def test_rule_defaults_readable_by_every_logged_in_user_and_live(client, db):
+    """口径 C3：GET /api/v1/rules/defaults 全员登录可读，只返回非敏感默认值；
+    财务改完规则后，普通员工再读立即看到新值。"""
+    make_user(db, "emp")
+    make_user(db, "fin", role="finance")
+    employee = bearer(login(client, "emp", "password123"))
+    finance = bearer(login(client, "fin", "password123"))
+
+    assert client.get("/api/v1/rules/defaults").status_code == 401
+    defaults = client.get("/api/v1/rules/defaults", headers=employee)
+    assert defaults.status_code == 200
+    assert defaults.json() == {"meal_rate_cents": 6000, "meal_strategy": "A", "travel_rate_cents": 10000}
+
+    assert client.put(f"{BASE}/meal.default_rate", headers=finance, json={"cents": 8000}).status_code == 200
+    assert client.put(f"{BASE}/meal.default_strategy", headers=finance, json={"strategy": "B"}).status_code == 200
+    assert client.put(f"{BASE}/allowance.travel", headers=finance, json={"default_cents": 12000}).status_code == 200
+
+    changed = client.get("/api/v1/rules/defaults", headers=employee)
+    assert changed.status_code == 200
+    assert changed.json() == {"meal_rate_cents": 8000, "meal_strategy": "B", "travel_rate_cents": 12000}

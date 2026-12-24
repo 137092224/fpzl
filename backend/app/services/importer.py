@@ -238,7 +238,9 @@ def _store_fields(
     extra_problems: tuple[str, ...] = (),
 ) -> FileOutcome:
     """票号查重与合并（R1、R19）→ 落库。直读和 AI 识别共用这一段，配额、文件落盘都在里面。"""
-    fingerprint = make_fingerprint(fields.invoice_number, fields.invoice_code) or f"IMG:{entry['sha256']}"
+    fingerprint = (
+        make_fingerprint(fields.invoice_number, fields.invoice_code, fields.invoice_type) or f"IMG:{entry['sha256']}"
+    )
     if fingerprint in context.created:
         return _merge_file(db, context, entry, db.get(Invoice, context.created[fingerprint]))
     existing_id = db.scalar(select(Invoice.id).where(Invoice.fingerprint == fingerprint))
@@ -292,6 +294,14 @@ def _try_ai_extract(
         return FileOutcome("parse_failed", f"AI识别通道不可用：{exc}"[:512])
     fields = result.fields
     checks = check_invoice(fields)  # 与直读相同的校验（R3）
+    if (fields.amount_cents is not None and fields.amount_cents < 0) or (
+        fields.total_cents is not None and fields.total_cents < 0
+    ):
+        # R15：AI 识别出的红字发票同样不入池（口径 C6），与直读路径一致；用量照常记
+        parsed = ParsedInvoice(layout_type=unreadable.layout_type)
+        message = _hold_flushed_invoice(db, context, parsed)
+        _log_ai_usage(db, context, channel.id, ok=True, result=result)
+        return FileOutcome("red_invoice", message)
     problems = []
     if result.confidence < context.ai_confidence_threshold:
         problems.append(f"AI识别置信度 {result.confidence} 低于阈值 {context.ai_confidence_threshold}，请人工复核")
@@ -425,7 +435,8 @@ def _create_invoice(
         total = amount + tax
 
     category, source = categorize(fields.items, context.category_rules)  # 6. 分类（R16）
-    if ai_category in CATEGORIES:  # AI 给的分类合法就用它，来源记 ai；不合法才用规则分类
+    # 口径 C6：规则分类（税收分类简称/关键词）优先于 AI 分类，仅当规则未命中时才用合法的 AI 分类兜底
+    if category is None and ai_category in CATEGORIES:
         category, source = ai_category, "ai"
     buyer_kind = judge_buyer(fields, context.user_name, context.company)  # 7. 抬头（R11）
     status, result = "available", "ok"

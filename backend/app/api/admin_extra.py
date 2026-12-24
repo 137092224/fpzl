@@ -7,6 +7,7 @@
 
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, File, Form, Request, UploadFile, status
 from sqlalchemy import case, func, select
@@ -38,6 +39,9 @@ from app.services import ai_models, maintenance
 router = APIRouter(prefix="/admin", tags=["后台·AI与统计"], max_body_size=get_settings().history_import_max_bytes)
 Admin = Annotated[User, require_roles("admin")]
 Finance = Annotated[User, require_roles("finance")]
+
+# 业务时间统一按 Asia/Shanghai（UTC+8）切分：月度统计和日期筛选都以北京时间的月份/零点为准
+SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
 # ---------------------------------------------------------------- AI 通道
@@ -239,8 +243,12 @@ def admin_stats(db: DB, _: Finance) -> AdminStats:
 
 
 def _monthly_imports(db) -> list[MonthlyImport]:
-    """最近 12 个月每月导入的发票数（按入库时间），没数据的月份补 0，旧的在前。"""
-    today = date.today()
+    """最近 12 个月每月导入的发票数（按入库时间），没数据的月份补 0，旧的在前。
+
+    月份按 Asia/Shanghai 切分，在数据库里用 date_trunc + GROUP BY 聚合，
+    不把全表时间拉回 Python 循环里数。
+    """
+    today = datetime.now(SHANGHAI).date()
     months = []
     year, month = today.year, today.month
     for _ in range(12):
@@ -249,12 +257,14 @@ def _monthly_imports(db) -> list[MonthlyImport]:
         if month == 0:
             year, month = year - 1, 12
     months.reverse()
-    start = datetime(months[0][0], months[0][1], 1, tzinfo=UTC)
+    start = datetime(months[0][0], months[0][1], 1, tzinfo=SHANGHAI).astimezone(UTC)
+    month_expr = func.date_trunc("month", Invoice.created_at.op("AT TIME ZONE")("Asia/Shanghai"))
+    rows = db.execute(select(month_expr, func.count()).where(Invoice.created_at >= start).group_by(month_expr)).all()
     counts = {(year, month): 0 for year, month in months}
-    for (created_at,) in db.execute(select(Invoice.created_at).where(Invoice.created_at >= start)):
-        key = (created_at.year, created_at.month)
+    for month_start, count in rows:
+        key = (month_start.year, month_start.month)
         if key in counts:
-            counts[key] += 1
+            counts[key] = int(count)
     return [MonthlyImport(month=f"{year:04d}-{month:02d}", count=counts[(year, month)]) for year, month in months]
 
 
@@ -291,7 +301,8 @@ def _names(db, model, ids: list[int]) -> dict[int, str]:
 
 
 def _date_bound(value: str | None, *, end: bool) -> datetime | None:
-    """筛选的日期界。给日期（2026-12-24）时，date_from 取当天零点、date_to 取次日零点（不含），
+    """筛选的日期界。给纯日期（2026-12-24）时按 Asia/Shanghai 零点切分：
+    date_from 取当天北京时间零点、date_to 取次日北京时间零点（不含），
     这样选“到 24 号”能把 24 号全天都算进来；给完整时间则按时间本身。"""
     if not value:
         return None
@@ -299,8 +310,10 @@ def _date_bound(value: str | None, *, end: bool) -> datetime | None:
     try:
         if len(text) == 10:
             parsed = date.fromisoformat(text)
-            bound = datetime(parsed.year, parsed.month, parsed.day, tzinfo=UTC)
-            return bound + timedelta(days=1) if end else bound
+            bound = datetime(parsed.year, parsed.month, parsed.day, tzinfo=SHANGHAI)
+            if end:
+                bound += timedelta(days=1)
+            return bound.astimezone(UTC)
         parsed_dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError as exc:
         raise AppError("VALIDATION_FAILED", f"日期格式不对：{value}", 400) from exc

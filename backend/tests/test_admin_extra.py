@@ -2,8 +2,8 @@
 
 import io
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
-import pytest
 from openpyxl import Workbook
 from sqlalchemy import select
 
@@ -13,16 +13,6 @@ from app.models import AiModelConfig, AiUsageLog, AuditLog, Batch, Invoice
 from tests.conftest import bearer, login, make_user
 
 ADMIN = "/api/v1/admin"
-
-
-@pytest.fixture(autouse=True)
-def _router():
-    """main.py 由协调者整合路由；整合前测试自己把路由挂上，整合后不重复挂。"""
-    from app.api import admin_extra
-    from app.main import app
-
-    if not any(getattr(route, "path", "").startswith(f"{ADMIN}/ai-models") for route in app.routes):
-        app.include_router(admin_extra.router, prefix="/api/v1")
 
 
 def make_admin(client, db):
@@ -126,13 +116,41 @@ def test_ai_usage_filters_and_summary(client, db):
     by_model = client.get(f"{ADMIN}/ai-usage", headers=headers, params={"model_config_id": other.id}).json()
     assert by_model["total"] == 1
 
-    today = now.date().isoformat()
+    # 日期筛选按 Asia/Shanghai 零点切分：这里的“今天”也要取北京时间的日期，
+    # 否则在 UTC 16:00 之后跑测试，当天 0 点后（北京时间次日）创建的行会被算到明天
+    today = now.astimezone(ZoneInfo("Asia/Shanghai")).date().isoformat()
     recent = client.get(f"{ADMIN}/ai-usage", headers=headers, params={"date_from": today, "date_to": today}).json()
     assert recent["total"] == 3  # date_to 含当天全天，40 天前那条不在内
 
     paged = client.get(f"{ADMIN}/ai-usage", headers=headers, params={"page_size": 2}).json()
     assert len(paged["items"]) == 2 and paged["total"] == 4
     assert paged["summary"]["total_calls"] == 4  # summary 不分页
+
+
+def test_date_bound_uses_shanghai_midnight():
+    """P2-4：纯日期按 Asia/Shanghai（UTC+8）零点切分，不是 UTC 零点。"""
+    from app.api.admin_extra import _date_bound
+
+    assert _date_bound("2026-12-24", end=False) == datetime(2026, 12, 23, 16, 0, tzinfo=UTC)
+    assert _date_bound("2026-12-24", end=True) == datetime(2026, 12, 24, 16, 0, tzinfo=UTC)
+    assert _date_bound(None, end=False) is None
+
+
+def test_monthly_imports_groups_by_shanghai_month(db):
+    """P2-4：月度统计按北京时间的月份聚合——月初 UTC 时间已是北京时间次月 1 日的票，
+    算进次月，不算进上月。"""
+    from app.api.admin_extra import _monthly_imports
+
+    user = make_user(db, "zhang")
+    now_shanghai = datetime.now(ZoneInfo("Asia/Shanghai"))
+    first_of_month = datetime(now_shanghai.year, now_shanghai.month, 1, tzinfo=ZoneInfo("Asia/Shanghai"))
+    prev_month = first_of_month - timedelta(days=1)
+    # A：北京时间上月最后一天 23:00（UTC 当天 15:00）；B：北京时间本月 1 日 01:00（UTC 上月最后一天 17:00）
+    make_invoice(db, user, "26123456789012345678", created_at=first_of_month.astimezone(UTC) - timedelta(hours=1))
+    make_invoice(db, user, "26987654321012345678", created_at=first_of_month.astimezone(UTC) + timedelta(hours=1))
+    by_month = {row.month: row.count for row in _monthly_imports(db)}
+    assert by_month[first_of_month.strftime("%Y-%m")] == 1
+    assert by_month[prev_month.strftime("%Y-%m")] == 1
 
 
 # ---------------------------------------------------------------- 审计日志

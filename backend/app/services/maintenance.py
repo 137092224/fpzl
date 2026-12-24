@@ -53,21 +53,62 @@ def expire_draft_locks(db: Session, now: datetime | None = None) -> int:
     batch.draft_expired 审计，操作人记批次主人。
     """
     now = now or datetime.now(UTC)
-    expired = list(
-        db.scalars(
-            select(Invoice).where(
-                Invoice.status == "draft_locked",
-                Invoice.lock_expires_at.is_not(None),
-                Invoice.lock_expires_at <= now,
+    # 并发安全，锁序统一为 Batch → Invoice（与 AI-1 batches.py 一致）：
+    # 先无锁查出过期候选，按 batch_id 升序逐批锁 Batch 行（SKIP LOCKED：正被提交方
+    # 占用的批次整批跳过，下次再来），校验 batch.status == "draft" 后再锁并释放该批
+    # 下仍处于过期 draft_locked 状态的发票。先锁 Invoice 再锁 Batch 会和提交方形成
+    # AB-BA 死锁，这里绝不这么做。提交/归档的批次哪怕锁已过期，对应的票也不在这里
+    # 释放，避免把已提交/已归档的发票误解锁回 available。
+    candidate_rows = db.execute(
+        select(Invoice.id, Invoice.locked_by_batch_id).where(
+            Invoice.status == "draft_locked",
+            Invoice.lock_expires_at.is_not(None),
+            Invoice.lock_expires_at <= now,
+        )
+    ).all()
+    if not candidate_rows:
+        return 0
+    by_batch: dict[int | None, list[int]] = {}
+    for invoice_id, batch_id in candidate_rows:
+        by_batch.setdefault(batch_id, []).append(invoice_id)
+
+    def _lock_expired(invoice_ids: list[int], batch_id: int | None) -> list[Invoice]:
+        """锁住这批里仍处于过期 draft_locked 状态的发票（ORDER BY id，SKIP LOCKED）。"""
+        if not invoice_ids:
+            return []
+        owner_filter = (
+            Invoice.locked_by_batch_id.is_(None) if batch_id is None else (Invoice.locked_by_batch_id == batch_id)
+        )
+        return list(
+            db.scalars(
+                select(Invoice)
+                .where(
+                    Invoice.id.in_(invoice_ids),
+                    owner_filter,
+                    Invoice.status == "draft_locked",
+                    Invoice.lock_expires_at.is_not(None),
+                    Invoice.lock_expires_at <= now,
+                )
+                .order_by(Invoice.id)
+                .with_for_update(skip_locked=True)
             )
         )
-    )
+
+    expired: list[Invoice] = []
+    for batch_id in sorted(b for b in by_batch if b is not None):
+        batch = db.execute(
+            select(Batch).where(Batch.id == batch_id).with_for_update(skip_locked=True)
+        ).scalar_one_or_none()
+        if batch is None or batch.status != "draft":
+            continue
+        expired.extend(_lock_expired(by_batch[batch_id], batch_id))
+    expired.extend(_lock_expired(by_batch.get(None, []), None))  # locked_by_batch_id 为空的孤立过期票单独释放
     if not expired:
         return 0
-    by_batch: dict[int, list[Invoice]] = {}
+    expired_by_batch: dict[int, list[Invoice]] = {}
     for invoice in expired:
         if invoice.locked_by_batch_id is not None:
-            by_batch.setdefault(invoice.locked_by_batch_id, []).append(invoice)
+            expired_by_batch.setdefault(invoice.locked_by_batch_id, []).append(invoice)
     for invoice in expired:
         mappings = db.scalars(
             select(BatchInvoiceMapping).where(
@@ -83,7 +124,7 @@ def expire_draft_locks(db: Session, now: datetime | None = None) -> int:
         invoice.locked_by_batch_id = None
         invoice.lock_expires_at = None
     db.flush()
-    for batch_id, invoices in by_batch.items():
+    for batch_id, invoices in expired_by_batch.items():
         batch = db.get(Batch, batch_id)
         if batch is None:
             continue

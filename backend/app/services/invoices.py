@@ -58,6 +58,14 @@ def update_fields(db: Session, invoice: Invoice, actor: User, changes: dict, ip:
     if "remark" in changes:
         invoice.remark = changes["remark"]
     if "buyer_kind" in changes:
+        # 口径 C6：被红冲的票（red_flushed_at 非空）禁止通过改抬头从 held 放回 available，
+        # 前端也不展示放行按钮；只能由财务另外处理
+        if (
+            invoice.red_flushed_at is not None
+            and invoice.status == "held"
+            and changes["buyer_kind"] in ("company", "self")
+        ):
+            raise AppError("STATE_CONFLICT", "该发票已被红冲，不能通过修改抬头放回可用", 409)
         invoice.buyer_kind = changes["buyer_kind"]
         if invoice.status == "held" and changes["buyer_kind"] in ("company", "self"):
             invoice.status = "available"
@@ -74,7 +82,10 @@ def review(db: Session, invoice: Invoice, actor: User, body: ReviewRequest, ip: 
     if not checks.ok:
         raise AppError("VALIDATION_FAILED", "还有问题没解决，不能转为可用", 400, {"problems": checks.problems})
 
-    fingerprint = make_fingerprint(fields.invoice_number, fields.invoice_code)
+    # 非增值税票按类型+票号做指纹；万一还是算不出就沿用原指纹，绝不把 None 写进 fingerprint（NOT NULL 列）
+    fingerprint = (
+        make_fingerprint(fields.invoice_number, fields.invoice_code, fields.invoice_type) or invoice.fingerprint
+    )
     if fingerprint != invoice.fingerprint:  # 人工填上了票号，指纹按票号重算
         clash = db.scalar(select(Invoice.id).where(Invoice.fingerprint == fingerprint, Invoice.id != invoice.id))
         if clash is not None:
