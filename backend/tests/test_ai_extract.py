@@ -13,6 +13,7 @@ from starlette.datastructures import UploadFile
 from app.ai import client as ai_client
 from app.ai import crypto
 from app.ai.extract import (
+    PROMPT,
     AiExtractError,
     extract_invoice,
     fields_from_ai,
@@ -263,6 +264,38 @@ def test_ai_red_invoice_is_not_stored(db, storage, monkeypatch):
     assert usage.ok is True
     db.refresh(user)
     assert user.storage_used_bytes == 0
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        # 模型按绝对值读数：票种写明红字，金额全是正数（QA-D1 原始复现）
+        {"invoice_type": "红字数电票普票"},
+        # 票种没写红字、金额为正，但大写以「负」开头
+        {"total_in_words": "负贰拾柒圆叁角壹分"},
+        # 金额为负但价税合计被读成正数
+        {"amount_cents": -2651, "tax_cents": -80},
+    ],
+)
+def test_ai_red_invoice_positive_amounts_still_blocked(db, storage, monkeypatch, overrides):
+    """QA-D1 / C6：红字信号任一命中（票种含红字、金额/合计为负、大写以负开头）一律拦截不入池。"""
+    user = make_user(db, "zhang", name="张三")
+    rules.seed(db, user.id)
+    setup_channel(db)
+    mock_ai(monkeypatch, json.dumps(ai_payload(**overrides), ensure_ascii=False))
+    item = upload_and_run(db, user, storage, jpeg_bytes())
+    assert (item.result, item.invoice_id) == ("red_invoice", None)
+    assert "红字发票不入池" in item.message
+    assert db.scalar(select(Invoice.id)) is None
+    usage = db.scalars(select(AiUsageLog)).one()
+    assert usage.ok is True  # 用量照常记
+    db.refresh(user)
+    assert user.storage_used_bytes == 0
+
+
+def test_prompt_requires_negative_amounts_for_red_invoices():
+    """QA-D1：提示词必须明确要求红字金额保留负号，不能只靠 importer 兜底。"""
+    assert "红字发票的金额、税额、价税合计必须保留负号" in PROMPT
 
 
 def test_low_confidence_goes_to_review(db, storage, monkeypatch):

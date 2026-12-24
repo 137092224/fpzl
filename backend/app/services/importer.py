@@ -294,10 +294,15 @@ def _try_ai_extract(
         return FileOutcome("parse_failed", f"AI识别通道不可用：{exc}"[:512])
     fields = result.fields
     checks = check_invoice(fields)  # 与直读相同的校验（R3）
-    if (fields.amount_cents is not None and fields.amount_cents < 0) or (
-        fields.total_cents is not None and fields.total_cents < 0
-    ):
-        # R15：AI 识别出的红字发票同样不入池（口径 C6），与直读路径一致；用量照常记
+    is_red = (
+        (fields.invoice_type is not None and "红字" in fields.invoice_type)
+        or (fields.amount_cents is not None and fields.amount_cents < 0)
+        or (fields.total_cents is not None and fields.total_cents < 0)
+        or (fields.total_in_words or "").strip().startswith("负")
+    )
+    if is_red:
+        # R15 / QA-D1：AI 识别出的红字发票同样不入池（口径 C6），与直读路径一致；用量照常记。
+        # 模型可能按绝对值读数把金额填成正数，所以票种含「红字」、大写以「负」开头也算红字信号
         parsed = ParsedInvoice(layout_type=unreadable.layout_type)
         message = _hold_flushed_invoice(db, context, parsed)
         _log_ai_usage(db, context, channel.id, ok=True, result=result)

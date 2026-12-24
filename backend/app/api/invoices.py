@@ -153,7 +153,10 @@ def get_invoice_file(invoice_id: int, db: DB, user: CurrentUser, storage: Storag
 
 @router.get("/{invoice_id}/similar")
 def similar_invoices(invoice_id: int, db: DB, user: CurrentUser) -> PageResult[InvoiceSummary]:
-    """第三层软预警用来看：销方、金额、日期相近的已报销发票。"""
+    """第三层软预警用来看：销方、金额、日期相近的已报销发票。
+
+    QA-D2：普通员工只看得到自己名下的相似票，不暴露其他员工的姓名/票号/备注；
+    财务和管理员保留全公司结果，便于核对跨人重复报销。"""
     invoice = load_invoice(db, user, invoice_id)
     found = service.similar_reimbursed(
         db,
@@ -161,6 +164,7 @@ def similar_invoices(invoice_id: int, db: DB, user: CurrentUser) -> PageResult[I
         total_cents=invoice.total_cents,
         issue_date=invoice.issue_date,
         exclude_id=invoice.id,
+        only_user_id=None if is_finance(user) else user.id,
     )
     return PageResult[InvoiceSummary](items=to_summaries(db, found), total=len(found))
 
