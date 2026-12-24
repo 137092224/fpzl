@@ -72,13 +72,19 @@ def expire_draft_locks(db: Session, now: datetime | None = None) -> int:
     for invoice_id, batch_id in candidate_rows:
         by_batch.setdefault(batch_id, []).append(invoice_id)
 
-    def _lock_expired(invoice_ids: list[int]) -> list[Invoice]:
+    def _lock_expired(invoice_ids: list[int], batch_id: int | None) -> list[Invoice]:
         """锁住这批里仍处于过期 draft_locked 状态的发票（ORDER BY id，SKIP LOCKED）。"""
+        if not invoice_ids:
+            return []
+        owner_filter = (
+            Invoice.locked_by_batch_id.is_(None) if batch_id is None else (Invoice.locked_by_batch_id == batch_id)
+        )
         return list(
             db.scalars(
                 select(Invoice)
                 .where(
                     Invoice.id.in_(invoice_ids),
+                    owner_filter,
                     Invoice.status == "draft_locked",
                     Invoice.lock_expires_at.is_not(None),
                     Invoice.lock_expires_at <= now,
@@ -95,8 +101,8 @@ def expire_draft_locks(db: Session, now: datetime | None = None) -> int:
         ).scalar_one_or_none()
         if batch is None or batch.status != "draft":
             continue
-        expired.extend(_lock_expired(by_batch[batch_id]))
-    expired.extend(_lock_expired(by_batch.get(None, [])))  # locked_by_batch_id 为空的孤立过期票单独释放
+        expired.extend(_lock_expired(by_batch[batch_id], batch_id))
+    expired.extend(_lock_expired(by_batch.get(None, []), None))  # locked_by_batch_id 为空的孤立过期票单独释放
     if not expired:
         return 0
     expired_by_batch: dict[int, list[Invoice]] = {}

@@ -131,7 +131,8 @@ def test_minus_sign_u2212_is_read_as_negative():
         ),
     ]
     fields = extract_fields(rows, 396.85)
-    assert fields["合计金额"] == "¥−26.51" and fields["合计税额"] == "−0.80"  # 税额前的 ¥ 被合计正则的分隔位吃掉，组里不带 ¥
+    # 税额前的 ¥ 被合计正则的分隔位吃掉，组里不带 ¥
+    assert fields["合计金额"] == "¥−26.51" and fields["合计税额"] == "−0.80"
     assert fields["价税合计(小写)"] == "¥−27.31"
     assert (to_cents(fields["合计金额"]), to_cents(fields["价税合计(小写)"])) == (-2651, -2731)
 
