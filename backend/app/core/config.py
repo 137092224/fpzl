@@ -47,6 +47,10 @@ class Settings(BaseSettings):
     ai_timeout_seconds: float = 60.0
     # 历史发票导入（xlsx）的请求体上限，单独比全站默认值放宽
     history_import_max_bytes: int = 20 * 1024 * 1024
+    # 套打嵌入字体文件路径（环境变量 ZPT_VOUCHER_FONT_PATH）。指向思源黑体/
+    # 宋体等开源中文字体的单字面 ttf/otf 时，套打 PDF 嵌入该字体，保证打印端
+    # 字形/字宽不漂移；不填或文件不存在时回退 PyMuPDF 内置 china-s
+    zpt_voucher_font_path: str = ""
 
     @property
     def storage_path(self) -> Path:

@@ -22,25 +22,43 @@ def build_merged_pdf(entries: list[dict], layout: str = "2up", tags: bool = Fals
     seller_name、category、total_cents、issue_date。按开票日期、票号排序后拼版。"""
     ordered = sorted(entries, key=_sort_key)
     sheets = []
-    for seq, entry in enumerate(ordered, 1):
-        sheets.extend(_sheets_of(entry, seq))
-    doc = pymupdf.open()
-    if layout == "1up":
-        for sheet in sheets:
-            _draw_1up(doc, sheet, tags)
-    else:
-        for index in range(0, len(sheets), 2):
-            page = doc.new_page(width=A4_WIDTH_MM * MM, height=A4_HEIGHT_MM * MM)
-            _draw_cut_line(page)
-            _draw_in_slot(page, sheets[index], _slot_rect(0), tags)
-            if index + 1 < len(sheets):
-                _draw_in_slot(page, sheets[index + 1], _slot_rect(1), tags)
-    for sheet in sheets:
-        if sheet.get("doc") is not None:
-            sheet["doc"].close()
-    result = doc.tobytes()
-    doc.close()
-    return result
+    source_docs = []  # 已打开的源 PDF，去重后统一在 finally 关闭
+    doc = None
+    try:
+        for seq, entry in enumerate(ordered, 1):
+            new_sheets = _sheets_of(entry, seq)
+            sheets.extend(new_sheets)
+            # 边展开边登记：后面某张票展开/绘制抛错时，前面已打开的也不泄漏
+            for sheet in new_sheets:
+                source = sheet.get("doc")
+                if source is not None and all(source is not seen for seen in source_docs):
+                    source_docs.append(source)
+        doc = pymupdf.open()
+        if layout == "1up":
+            for sheet in sheets:
+                _draw_1up(doc, sheet, tags)
+        else:
+            for index in range(0, len(sheets), 2):
+                page = doc.new_page(width=A4_WIDTH_MM * MM, height=A4_HEIGHT_MM * MM)
+                _draw_cut_line(page)
+                _draw_in_slot(page, sheets[index], _slot_rect(0), tags)
+                if index + 1 < len(sheets):
+                    _draw_in_slot(page, sheets[index + 1], _slot_rect(1), tags)
+        # 先 tobytes 再关源文档和输出文档，顺序最稳妥
+        return doc.tobytes()
+    finally:
+        for source in source_docs:
+            _close_quietly(source)
+        if doc is not None:
+            _close_quietly(doc)
+
+
+def _close_quietly(doc) -> None:
+    """关闭文档，重复关闭/已损坏时不让关闭本身的异常盖掉原始异常。"""
+    try:
+        doc.close()
+    except Exception:
+        pass
 
 
 def _sort_key(entry: dict):
@@ -60,8 +78,17 @@ def _sheets_of(entry: dict, seq: int) -> list[dict]:
             source = pymupdf.open(path)
         except Exception:
             return [{**entry, "seq": seq, "kind": "placeholder", "note": "PDF 文件无法读取"}]
+        try:
+            page_count = len(source)
+        except Exception:
+            _close_quietly(source)  # 打开了但读不了：关掉再占位，不泄漏句柄
+            return [{**entry, "seq": seq, "kind": "placeholder", "note": "PDF 文件无法读取"}]
+        if page_count == 0:
+            # 损坏文件被修复成 0 页等情况：占位说明，别让这张票悄悄消失
+            _close_quietly(source)
+            return [{**entry, "seq": seq, "kind": "placeholder", "note": "PDF 文件无法读取"}]
         return [
-            {**entry, "seq": seq, "kind": "pdf", "doc": source, "page_no": page_no} for page_no in range(len(source))
+            {**entry, "seq": seq, "kind": "pdf", "doc": source, "page_no": page_no} for page_no in range(page_count)
         ]
     if kind == "image" and path:
         return [{**entry, "seq": seq, "kind": "image", "path": Path(path)}]

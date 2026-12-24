@@ -4,21 +4,12 @@
 """
 
 import itertools
-from datetime import date
+from datetime import UTC, date, datetime
 
 from sqlalchemy import select
 
-from app.api import batches as batches_api
-from app.api import outputs as outputs_api
-from app.main import app
-from app.models import AuditLog, Invoice
+from app.models import AuditLog, Batch, Invoice
 from tests.conftest import bearer, login, make_user
-
-# 路由注册进 main 之前，测试自己补注册；main 注册后这里自动跳过，不会重复
-if not any(getattr(route, "path", "") == "/api/v1/batches" for route in app.routes):
-    app.include_router(batches_api.router, prefix="/api/v1")
-if not any(getattr(route, "path", "") == "/api/v1/print-offsets" for route in app.routes):
-    app.include_router(outputs_api.router, prefix="/api/v1")
 
 BASE = "/api/v1/batches"
 PASSWORD = "password123"
@@ -446,3 +437,86 @@ def test_b2_create_requires_rows_and_defaults_meal_rule(client, db):
     batch = create_b2(client, headers, B2_ROWS).json()
     assert batch["meal_rate_cents"] == 6000  # 规则默认值
     assert batch["meal_strategy"] == "A"
+
+
+def test_b2_swap_big_invoice_partial_allocation_blocks_submit(client, db):
+    """P0-2/C4：大票部分分摊草稿可暂存，提交硬拦截；换回等额票后可提交。"""
+    zhang = make_user(db, "zhang")
+    headers = headers_of(client, "zhang")
+    exact = make_invoice(db, zhang, "住宿", 14000)
+    big = make_invoice(db, zhang, "住宿", 30000)
+    batch = create_b2(
+        client, headers, [{"row_no": 1, "expense_date": "2026-09-14", "project": "住宿", "lodging_cents": 14000}]
+    ).json()
+    cell = batch["cells"][0]
+    swapped = client.post(
+        f"{BASE}/{batch['id']}/cells/{cell['id']}/swap", headers=headers, json={"invoice_ids": [big.id]}
+    )
+    assert swapped.status_code == 200, swapped.text  # 草稿暂存允许
+    refused = client.post(f"{BASE}/{batch['id']}/submit", headers=headers)
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "INVOICE_NOT_FULLY_ALLOCATED"
+    assert refused.json()["detail"]["invoice_ids"] == [big.id]
+    assert refused.json()["detail"]["unallocated"][0]["diff_cents"] == 16000
+    # 换回等额票后提交通过，归档不产生作废金额
+    client.post(f"{BASE}/{batch['id']}/cells/{cell['id']}/swap", headers=headers, json={"invoice_ids": [exact.id]})
+    assert client.post(f"{BASE}/{batch['id']}/submit", headers=headers).status_code == 200
+
+
+def test_zero_amount_batch_submit_is_409(client, db):
+    """P0-2：A 模式移出全部发票、B2 全零明细，提交都拦截。"""
+    zhang = make_user(db, "zhang")
+    headers = headers_of(client, "zhang")
+    invoice = make_invoice(db, zhang)
+    batch = create_a(client, headers, [invoice.id]).json()
+    removed = client.delete(f"{BASE}/{batch['id']}/invoices/{invoice.id}", headers=headers)
+    assert removed.status_code == 200, removed.text
+    refused = client.post(f"{BASE}/{batch['id']}/submit", headers=headers)
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "EMPTY_BATCH"
+
+    zero = create_b2(client, headers, [{"row_no": 1, "expense_date": "2026-09-14", "project": "零元行"}]).json()
+    refused = client.post(f"{BASE}/{zero['id']}/submit", headers=headers)
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "EMPTY_BATCH"
+
+
+def test_withdraw_return_unarchive_are_idempotent(client, db):
+    """P0-3：撤回/退回/撤销归档重复调用成功且只记一次审计。"""
+    zhang = make_user(db, "zhang")
+    make_user(db, "fin", role="finance")
+    headers, finance = headers_of(client, "zhang"), headers_of(client, "fin")
+    invoice = make_invoice(db, zhang)
+    batch = create_a(client, headers, [invoice.id]).json()
+    url = f"{BASE}/{batch['id']}"
+    client.post(f"{url}/submit", headers=headers)
+    assert client.post(f"{url}/withdraw", headers=headers).status_code == 200
+    assert client.post(f"{url}/withdraw", headers=headers).status_code == 200  # 重复撤回幂等
+    client.post(f"{url}/submit", headers=headers)
+    assert client.post(f"{url}/return", headers=finance, json={"reason": "票据不全"}).status_code == 200
+    assert client.post(f"{url}/return", headers=finance, json={"reason": "票据不全"}).status_code == 200
+    client.post(f"{url}/submit", headers=headers)
+    client.post(f"{url}/archive", headers=finance)
+    assert client.post(f"{url}/unarchive", headers=finance, json={"reason": "金额有误"}).status_code == 200
+    assert client.post(f"{url}/unarchive", headers=finance, json={"reason": "金额有误"}).status_code == 200
+    actions = audit_actions(db, batch["id"])
+    assert actions.count("batch.withdraw") == 1
+    assert actions.count("batch.return") == 1
+    assert actions.count("batch.unarchive") == 1
+    db.expire_all()
+    assert db.get(Invoice, invoice.id).status == "submitted_locked"
+
+
+def test_list_batches_date_filter_uses_shanghai_midnight(client, db):
+    """P2-2：UTC 9-14 16:30 = 北京时间 9-15 00:30，按北京日期切分。"""
+    zhang = make_user(db, "zhang")
+    headers = headers_of(client, "zhang")
+    invoice = make_invoice(db, zhang)
+    batch = create_a(client, headers, [invoice.id]).json()
+    row = db.get(Batch, batch["id"])
+    row.created_at = datetime(2026, 9, 14, 16, 30, tzinfo=UTC)
+    db.commit()
+    included = client.get(BASE, headers=headers, params={"date_from": "2026-09-15"}).json()
+    assert [item["id"] for item in included["items"]] == [batch["id"]]
+    excluded = client.get(BASE, headers=headers, params={"date_to": "2026-09-14"}).json()
+    assert excluded["items"] == []

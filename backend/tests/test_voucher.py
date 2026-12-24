@@ -2,20 +2,14 @@
 
 import itertools
 from datetime import date
+from pathlib import Path
 
 import pymupdf
+import pytest
 
-from app.api import batches as batches_api
-from app.api import outputs as outputs_api
-from app.main import app
 from app.models import Invoice, InvoiceItem
-from app.outputs.voucher import build_voucher_pdf, classify_transport, kingdee_rows, split_amount_digits
+from app.outputs.voucher import build_voucher_pdf, classify_transport, kingdee_rows, refund_str, split_amount_digits
 from tests.conftest import bearer, login, make_user
-
-if not any(getattr(route, "path", "") == "/api/v1/batches" for route in app.routes):
-    app.include_router(batches_api.router, prefix="/api/v1")
-if not any(getattr(route, "path", "") == "/api/v1/print-offsets" for route in app.routes):
-    app.include_router(outputs_api.router, prefix="/api/v1")
 
 PASSWORD = "password123"
 _counter = itertools.count(1)
@@ -108,6 +102,25 @@ def test_classify_transport_keywords():
     assert classify_transport(["运输服务", "客运服务费"]) == "车船费"  # 判不出的默认车船
 
 
+def test_classify_transport_rideshare_brands_are_city():
+    # 真实网约车品牌（销方/明细常见写法）归市内交通费
+    for brand in ("T3出行", "享道出行", "曹操出行", "高德出行", "阳光出行", "首汽约车", "安安用车", "如祺出行"):
+        assert classify_transport(["数电票普票", brand]) == "市内交通费", brand
+    for brand in ("神州专车", "哈啰出行", "花小猪打车", "滴滴出行"):
+        assert classify_transport([brand]) == "市内交通费", brand
+    for text in ("网约车服务费", "专车服务费", "快车服务费", "顺风车服务费", "共享单车骑行费"):
+        assert classify_transport([text]) == "市内交通费", text
+
+
+def test_classify_transport_long_distance_is_not_city():
+    # 纯长途文本不能被扩充后的市内名单误判
+    assert classify_transport(["火车票"]) == "车船费"
+    assert classify_transport(["高铁票", "铁路客运服务"]) == "车船费"
+    assert classify_transport(["机票", "航空运输服务"]) == "车船费"
+    assert classify_transport(["长途客运服务费"]) == "车船费"
+    assert classify_transport(["轮渡船票"]) == "车船费"
+
+
 def test_kingdee_rows_balance_to_grand_total():
     rows = kingdee_rows(
         {"餐饮": 21000, "住宿": 14000, "加油": 30000, "交通": 26100, "其他": 20000},
@@ -129,7 +142,7 @@ def test_simaa_blank_size_labels_and_upper_amount():
     assert "费 用 报 销 单" in text
     assert "报销人：" in text and "张三" in text
     assert "柒佰零壹元整" in text  # 701.00 元的大写
-    assert "应退 ¥201.00" in text
+    assert "应补 ¥201.00" in text  # 报销 701 > 借款 500，公司补发员工
     assert "3 张" in text
 
 
@@ -157,9 +170,74 @@ def test_overlay_has_data_only_and_offset_shifts_it():
     assert abs((shifted_box.y0 - plain_box.y0) - 3 * MM) < 1
 
 
-def test_refund_negative_is_supplement():
+def test_refund_str_direction():
+    # refund = 报销 - 借款（口径 C1）：正数应补、负数应退、零只打 ¥0.00
+    assert refund_str(20100) == "应补 ¥201.00"
+    assert refund_str(-9900) == "应退 ¥99.00"
+    assert refund_str(0) == "¥0.00"
+
+
+def test_refund_negative_means_pay_back():
+    # 报销 < 借款：员工退还公司
     page = page_of(build_voucher_pdf(sample_data(refund_cents=-9900), "simaa", "blank"))
-    assert "应补 ¥99.00" in page.get_text()
+    assert "应退 ¥99.00" in page.get_text()
+
+
+def test_kingdee_refund_positive_is_supplement():
+    # 金蝶与西玛共用同一口径：报销 > 借款应补
+    page = page_of(build_voucher_pdf(sample_data(), "kingdee", "blank"))
+    assert "应补 ¥201.00" in page.get_text()
+
+
+def test_refund_zero_for_both_voucher_types():
+    # 报销 == 借款：西玛、金蝶都只打 ¥0.00，不带应退/应补字样
+    data = sample_data(grand_total_cents=50000, loan_cents=50000, refund_cents=0)
+    for voucher_type in ("simaa", "kingdee"):
+        text = page_of(build_voucher_pdf(data, voucher_type, "blank")).get_text()
+        assert "¥0.00" in text, voucher_type
+        assert "应退 ¥" not in text and "应补 ¥" not in text, voucher_type
+
+
+# 本机可能存在的真实中文字体（Windows / Linux 常见路径），有才测嵌入路径
+_FONT_CANDIDATES = (
+    r"C:\Windows\Fonts\simhei.ttf",
+    r"C:\Windows\Fonts\msyh.ttc",
+    r"C:\Windows\Fonts\simsun.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+)
+
+
+def _available_font() -> Path | None:
+    return next((Path(item) for item in _FONT_CANDIDATES if Path(item).is_file()), None)
+
+
+def _embedded_font_exts(page) -> set[str]:
+    # get_fonts() 每项 (xref, ext, type, basefont, name, encoding, ...)，ext 非空表示字体已嵌入
+    return {font[1] for font in page.get_fonts() if font[1]}
+
+
+def test_voucher_font_missing_path_falls_back(monkeypatch, tmp_path):
+    # 配置指向不存在的文件：回退内置 china-s，照常生成（参数和环境变量两条路都测）
+    missing = tmp_path / "no-such-font.ttf"
+    page = page_of(build_voucher_pdf(sample_data(), "simaa", "blank", font_path=missing))
+    assert "张三" in page.get_text()
+    monkeypatch.setenv("ZPT_VOUCHER_FONT_PATH", str(missing))
+    page = page_of(build_voucher_pdf(sample_data(), "simaa", "blank"))
+    assert "张三" in page.get_text()
+
+
+def test_voucher_font_embedded_when_configured(monkeypatch):
+    font_path = _available_font()
+    if font_path is None:
+        pytest.skip("本机没有可用的中文字体文件，跳过嵌入字体测试")
+    # 显式参数：字体被嵌入 PDF
+    page = page_of(build_voucher_pdf(sample_data(), "simaa", "blank", font_path=font_path))
+    assert _embedded_font_exts(page), page.get_fonts()
+    # 环境变量配置同样生效
+    monkeypatch.setenv("ZPT_VOUCHER_FONT_PATH", str(font_path))
+    page = page_of(build_voucher_pdf(sample_data(), "kingdee", "blank"))
+    assert _embedded_font_exts(page), page.get_fonts()
 
 
 def test_voucher_api_kingdee_splits_transport(client, db):
@@ -195,7 +273,7 @@ def test_voucher_api_kingdee_splits_transport(client, db):
     assert abs(page.rect.width - 240 * MM) < 1
     text = page.get_text()
     assert "伍佰叁拾壹元整" in text  # 531.00
-    assert "应补 ¥69.00" in text  # 531 - 600 借款
+    assert "应退 ¥69.00" in text  # 报销 531 < 借款 600，员工退还公司
     assert "3 张" in text
     history = client.get(f"/api/v1/batches/{batch['id']}/outputs", headers=headers).json()
     assert history["items"][0]["kind"] == "voucher_pdf"
