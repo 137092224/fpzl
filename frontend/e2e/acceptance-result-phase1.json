@@ -1,0 +1,366 @@
+{
+  "base": "http://127.0.0.1:5184",
+  "api": "http://127.0.0.1:8814",
+  "checks": [
+    {
+      "id": "SEC-00",
+      "name": "【阻断缺陷 QA-E1】原生前端登录后接口不带 Authorization",
+      "ok": false,
+      "detail": "第一轮无绕行实测：POST /auth/login 200 后 POST /auth/change-password 401（refresh 200 后重试仍 401）；frontend/src/api/client.ts 未注册 openapi-fetch auth 中间件，http.ts 的 api() 不补头。本轮其余条目为 Playwright 注入 Authorization 的绕行验收，修复后须无绕行复跑。",
+      "phase": "账号与安全"
+    },
+    {
+      "id": "SEC-01",
+      "name": "管理员首次登录强制改密 + 全菜单",
+      "ok": true,
+      "detail": "菜单=['发票池', 'A 标准模式', 'B2 明细表配票', '我的批次', '全部批次', '规则与待处理', '用户与配额', 'AI 模型', '审计与统计']",
+      "phase": "账号与安全"
+    },
+    {
+      "id": "SEC-02",
+      "name": "管理员在用户页新建员工/财务账号",
+      "ok": true,
+      "detail": "emp1/emp2/fin/lockme 已建",
+      "phase": "账号与安全"
+    },
+    {
+      "id": "SEC-03",
+      "name": "员工首次登录强制改密 + 菜单隔离",
+      "ok": true,
+      "detail": "菜单=['发票池', 'A 标准模式', 'B2 明细表配票', '我的批次']",
+      "phase": "账号与安全"
+    },
+    {
+      "id": "SEC-04",
+      "name": "令牌不进 localStorage/sessionStorage，刷新 Cookie HttpOnly",
+      "ok": true,
+      "detail": "localStorage键=[] sessionStorage键=['vue-router:scroll'] cookie可见=''",
+      "phase": "账号与安全"
+    },
+    {
+      "id": "SEC-05",
+      "name": "财务首次改密 + 菜单隔离 + 填公司抬头",
+      "ok": true,
+      "detail": "菜单=['发票池', 'A 标准模式', 'B2 明细表配票', '我的批次', '全部批次', '规则与待处理', '审计与统计']，公司抬头已保存",
+      "phase": "账号与安全"
+    },
+    {
+      "id": "SEC-06",
+      "name": "连续输错 5 次锁定并显示倒计时、按钮禁用",
+      "ok": false,
+      "detail": "AssertionError: 输错5次+第6次尝试后登录按钮未禁用/无倒计时，页面：智票通\n\n发票导入、查重、复核，报销单生成\n\n服务器返回了意料之外的结果（429）（请求编号 5f7e62e6c440，报给管理员可以在日志里查到）\n登录\n\n账号由管理员开通。首次登录或者密码被重置后，要先修改密码才能使用。",
+      "phase": "账号与安全"
+    },
+    {
+      "id": "UPL-01",
+      "name": "多文件+ZIP 批量导入，进度弹窗逐个出结果",
+      "ok": true,
+      "detail": "5 张入池（PDF/XML/ZIP 内 2 张）+ 照片转待复核",
+      "phase": "上传与发票池"
+    },
+    {
+      "id": "UPL-02",
+      "name": "原件预览",
+      "ok": true,
+      "detail": "PDF 原件 iframe 已渲染",
+      "phase": "上传与发票池"
+    },
+    {
+      "id": "UPL-03",
+      "name": "行内改分类/备注并持久化",
+      "ok": true,
+      "detail": "分类改后刷新仍在，备注已保存并显示",
+      "phase": "上传与发票池"
+    },
+    {
+      "id": "UPL-04",
+      "name": "照片待复核切火车票：免销方税号+非标准票号可通过",
+      "ok": true,
+      "detail": "免销方税号、非8/20位票号 E123456789 复核通过变可用；【QA-E4】价税合计输入框宽仅 0px（1440视口被 append 按钮挤压，靠点「= 金额+税额」填入）",
+      "phase": "上传与发票池"
+    },
+    {
+      "id": "UPL-05",
+      "name": "抬头异常财务放行；被红冲票不展示放行按钮",
+      "ok": true,
+      "detail": "红冲票无放行按钮；抬头异常票财务放行成功",
+      "phase": "上传与发票池"
+    },
+    {
+      "id": "UPL-06",
+      "name": "删除未使用票，原件一并删、列表消失",
+      "ok": true,
+      "detail": "空间显示 '个人空间 43 KB / 1 GB' -> '个人空间 38 KB / 1 GB'（顶栏用量随 auth 刷新，未刷新则记为观察项）",
+      "phase": "上传与发票池"
+    },
+    {
+      "id": "A-01",
+      "name": "A模式 defaults 实时下发、五类小计、补贴自动天数、生成批次",
+      "ok": true,
+      "detail": "批次 1，发票564.20+补贴300=864.20",
+      "phase": "A标准模式"
+    },
+    {
+      "id": "A-02",
+      "name": "追加发票弹窗 + 合并PDF/明细xlsx/西玛金蝶套打生成下载",
+      "ok": true,
+      "detail": "合并PDF 7013B，xlsx 6196B 公式10个，套打尺寸 {'西玛': (210.0, 110.0, 1), '金蝶': (240.0, 120.0, 1)}",
+      "phase": "A标准模式"
+    },
+    {
+      "id": "A-03",
+      "name": "已锁票置灰、不可勾、显示所属批次",
+      "ok": true,
+      "detail": "行文本=['\\t', '2026-02-11', '\\t', '测试乙有限公司', '\\t', '26111111111111111102', '\\t', '餐饮', '\\t', '100.00', '\\t', '被草稿占用', '\\t', 'BX-202612-0001'] class=el-table__row row-locked",
+      "phase": "A标准模式"
+    },
+    {
+      "id": "A-04",
+      "name": "双标签同选一张票只有一个成功且有提示；删草稿释放",
+      "ok": true,
+      "detail": "第二标签收到占用提示；删草稿后发票释放回 available",
+      "phase": "A标准模式"
+    },
+    {
+      "id": "SEC-07",
+      "name": "手动改 URL 越权访问他人批次/后台页被拦",
+      "ok": true,
+      "detail": "他人批次详情不泄漏；后台/全部批次 URL 被守卫拦回发票池",
+      "phase": "A标准模式"
+    },
+    {
+      "id": "A-05",
+      "name": "后台改餐补/差旅标准后员工 A 模式实时生效（defaults）",
+      "ok": true,
+      "detail": "后台改餐补65/差旅110后员工A模式补贴行输入值=['', '2026-12-24', '2026-12-24', '', '1', '110.00']",
+      "phase": "A标准模式"
+    }
+  ],
+  "passed": 17,
+  "failed": 2,
+  "console": [
+    {
+      "who": "admin",
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "url": "http://127.0.0.1:5184/login"
+    },
+    {
+      "who": "admin",
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "url": "http://127.0.0.1:5184/login"
+    },
+    {
+      "who": "emp1",
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "url": "http://127.0.0.1:5184/login"
+    },
+    {
+      "who": "emp1",
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "url": "http://127.0.0.1:5184/login"
+    },
+    {
+      "who": "fin",
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "url": "http://127.0.0.1:5184/login"
+    },
+    {
+      "who": "fin",
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "url": "http://127.0.0.1:5184/login"
+    },
+    {
+      "who": "lockme",
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "url": "http://127.0.0.1:5184/login"
+    },
+    {
+      "who": "lockme",
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "url": "http://127.0.0.1:5184/login"
+    },
+    {
+      "who": "lockme",
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "url": "http://127.0.0.1:5184/login"
+    },
+    {
+      "who": "lockme",
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "url": "http://127.0.0.1:5184/login"
+    },
+    {
+      "who": "lockme",
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "url": "http://127.0.0.1:5184/login"
+    },
+    {
+      "who": "lockme",
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "url": "http://127.0.0.1:5184/login"
+    },
+    {
+      "who": "lockme",
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 429 (Too Many Requests)",
+      "url": "http://127.0.0.1:5184/login"
+    },
+    {
+      "who": "emp1-tab2",
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 409 (Conflict)",
+      "url": "http://127.0.0.1:5184/a-mode"
+    },
+    {
+      "who": "emp2",
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "url": "http://127.0.0.1:5184/login"
+    },
+    {
+      "who": "emp2",
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 403 (Forbidden)",
+      "url": "http://127.0.0.1:5184/batches/1"
+    }
+  ],
+  "network_bad_all": [
+    {
+      "who": "admin",
+      "method": "POST",
+      "status": 401,
+      "url": "http://127.0.0.1:5184/api/v1/auth/refresh"
+    },
+    {
+      "who": "admin",
+      "method": "POST",
+      "status": 401,
+      "url": "http://127.0.0.1:5184/api/v1/auth/refresh"
+    },
+    {
+      "who": "emp1",
+      "method": "POST",
+      "status": 401,
+      "url": "http://127.0.0.1:5184/api/v1/auth/refresh"
+    },
+    {
+      "who": "emp1",
+      "method": "POST",
+      "status": 401,
+      "url": "http://127.0.0.1:5184/api/v1/auth/refresh"
+    },
+    {
+      "who": "fin",
+      "method": "POST",
+      "status": 401,
+      "url": "http://127.0.0.1:5184/api/v1/auth/refresh"
+    },
+    {
+      "who": "fin",
+      "method": "POST",
+      "status": 401,
+      "url": "http://127.0.0.1:5184/api/v1/auth/refresh"
+    },
+    {
+      "who": "lockme",
+      "method": "POST",
+      "status": 401,
+      "url": "http://127.0.0.1:5184/api/v1/auth/refresh"
+    },
+    {
+      "who": "lockme",
+      "method": "POST",
+      "status": 401,
+      "url": "http://127.0.0.1:5184/api/v1/auth/login"
+    },
+    {
+      "who": "lockme",
+      "method": "POST",
+      "status": 401,
+      "url": "http://127.0.0.1:5184/api/v1/auth/login"
+    },
+    {
+      "who": "lockme",
+      "method": "POST",
+      "status": 401,
+      "url": "http://127.0.0.1:5184/api/v1/auth/login"
+    },
+    {
+      "who": "lockme",
+      "method": "POST",
+      "status": 401,
+      "url": "http://127.0.0.1:5184/api/v1/auth/login"
+    },
+    {
+      "who": "lockme",
+      "method": "POST",
+      "status": 401,
+      "url": "http://127.0.0.1:5184/api/v1/auth/login"
+    },
+    {
+      "who": "lockme",
+      "method": "POST",
+      "status": 429,
+      "url": "http://127.0.0.1:5184/api/v1/auth/login"
+    },
+    {
+      "who": "emp1-tab2",
+      "method": "POST",
+      "status": 409,
+      "url": "http://127.0.0.1:5184/api/v1/batches"
+    },
+    {
+      "who": "emp2",
+      "method": "POST",
+      "status": 401,
+      "url": "http://127.0.0.1:5184/api/v1/auth/refresh"
+    },
+    {
+      "who": "emp2",
+      "method": "GET",
+      "status": 403,
+      "url": "http://127.0.0.1:5184/api/v1/batches/1"
+    }
+  ],
+  "screenshots": [
+    "01-admin-强制改密.png",
+    "02-admin-菜单.png",
+    "03-admin-用户列表.png",
+    "04-emp1-菜单.png",
+    "05-fin-规则公司抬头.png",
+    "06-登录锁定倒计时.png",
+    "07-上传进度汇总.png",
+    "08-发票池列表.png",
+    "09-原件预览.png",
+    "10-火车票复核抽屉.png",
+    "11-抬头异常上传汇总.png",
+    "12-红冲票抽屉无放行.png",
+    "13-A模式勾选小计.png",
+    "14-A模式补贴行.png",
+    "15-A批次详情.png",
+    "16-合并PDF预览.png",
+    "17-套打页.png",
+    "18-A模式已锁置灰.png",
+    "19-双标签抢票第二页提示.png",
+    "20-emp2改URL看他人批次.png",
+    "21-A模式新差旅标准.png"
+  ],
+  "downloads": {
+    "detail.xlsx": 6196,
+    "merged.pdf": 7013,
+    "voucher-kingdee.pdf": 4857,
+    "voucher-simaa.pdf": 5133
+  }
+}

@@ -1,0 +1,183 @@
+{
+  "base": "http://127.0.0.1:5184",
+  "api": "http://127.0.0.1:8814",
+  "checks": [
+    {
+      "id": "B2-01",
+      "name": "粘贴 Excel 明细、自动配票看板四数正确",
+      "ok": true,
+      "detail": "餐补标准65实时下发；看板 已配350/无票餐补60/缺票680，批次号 BX-202612-0003",
+      "phase": "B2配票"
+    },
+    {
+      "id": "B2-02",
+      "name": "缺票格标记无票支出 / 撤销",
+      "ok": true,
+      "detail": "缺票标无票支出后可撤销，缺票差额恢复",
+      "phase": "B2配票"
+    },
+    {
+      "id": "B2-03",
+      "name": "人工换票造成部分分摊时提交拦截提示",
+      "ok": true,
+      "detail": "火车票553只分摊50时提交被拦、批次仍草稿；提示原文「服务器返回了意料之外的结果（409）（请求编号 2803fc7d5882，报给管理员可以在日志里查到） | 数据已被别人改动，已刷新为最新状态」【QA-E2】拦截原因被通用化，看不到分摊差额；【QA-E7】409 一律追加「数据已被别人改动」误导提示（本例无人改动，是分摊校验拦截）；【QA-E6】missing=0 时详情页无「去 B2 页处理」入口，部分分摊被拦后页面上无路回 B2 改票（只能手敲 ?batch=）",
+      "phase": "B2配票"
+    },
+    {
+      "id": "B2-04",
+      "name": "换票补齐 + 无票支出后可提交状态",
+      "ok": true,
+      "detail": "换出火车票553、换回交通50票全额分摊，600+80已标无票，全格处理完可提交",
+      "phase": "B2配票"
+    },
+    {
+      "id": "FLOW-01",
+      "name": "提交/撤回/财务退回/归档/撤销归档 + 全部批次按人筛选",
+      "ok": true,
+      "detail": "提交→撤回→提交→财务退回→重提→归档→撤销归档全通；财务全部批次只有「报销人编号」输入框、无按姓名搜索（已填编号2筛选）",
+      "phase": "全流转"
+    },
+    {
+      "id": "ADM-01",
+      "name": "后台规则 ai.confidence_threshold 0-100% 保存实时生效",
+      "ok": true,
+      "detail": "ai.confidence_threshold 90%->88% 保存刷新仍在，已恢复 90%；餐补/差旅恢复60/100",
+      "phase": "后台"
+    },
+    {
+      "id": "ADM-02",
+      "name": "AI 模型新增/编辑/停用，密钥仅末四位，连通测试失败提示",
+      "ok": true,
+      "detail": "新增/编辑/停用/启用全通，密钥只显 ****abcd，连通测试假地址报失败不崩",
+      "phase": "后台"
+    },
+    {
+      "id": "ADM-03",
+      "name": "AI 通道不可用导入不崩 + 用量按姓名搜索筛选",
+      "ok": true,
+      "detail": "照片上传结果含失败说明=True；用量按张三筛选到 vision-1 记录；通道已停用",
+      "phase": "后台"
+    },
+    {
+      "id": "ADM-04",
+      "name": "审计日志按姓名搜索筛选",
+      "ok": true,
+      "detail": "审计日志按张三筛选有记录（提交/发票动作）",
+      "phase": "后台"
+    },
+    {
+      "id": "ADM-05",
+      "name": "历史导入中文表头与元格式预览、导入、防重拦截",
+      "ok": true,
+      "detail": "中文表头+元格式预览正确（123.45/88.00），导入2行成功；同票号再传被防重拦下",
+      "phase": "后台"
+    },
+    {
+      "id": "GEN-01",
+      "name": "Network 零未预期 4xx/5xx、零页面 JS 异常",
+      "ok": true,
+      "detail": "未预期网络错误 0；预期内 4 条（[(401, '/auth/refresh'), (409, '/batches/4/submit')]）；console error/warning 共 4 条，明细见 result json",
+      "phase": "通用"
+    }
+  ],
+  "passed": 11,
+  "failed": 0,
+  "console": [
+    {
+      "who": "admin",
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "url": "http://127.0.0.1:5184/login"
+    },
+    {
+      "who": "emp1",
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "url": "http://127.0.0.1:5184/login"
+    },
+    {
+      "who": "fin",
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "url": "http://127.0.0.1:5184/login"
+    },
+    {
+      "who": "emp1",
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 409 (Conflict)",
+      "url": "http://127.0.0.1:5184/batches/4"
+    }
+  ],
+  "network_bad_all": [
+    {
+      "who": "admin",
+      "method": "POST",
+      "status": 401,
+      "url": "http://127.0.0.1:5184/api/v1/auth/refresh"
+    },
+    {
+      "who": "emp1",
+      "method": "POST",
+      "status": 401,
+      "url": "http://127.0.0.1:5184/api/v1/auth/refresh"
+    },
+    {
+      "who": "fin",
+      "method": "POST",
+      "status": 401,
+      "url": "http://127.0.0.1:5184/api/v1/auth/refresh"
+    },
+    {
+      "who": "emp1",
+      "method": "POST",
+      "status": 409,
+      "url": "http://127.0.0.1:5184/api/v1/batches/4/submit"
+    }
+  ],
+  "screenshots": [
+    "01-admin-强制改密.png",
+    "02-admin-菜单.png",
+    "03-admin-用户列表.png",
+    "04-emp1-菜单.png",
+    "05-fin-规则公司抬头.png",
+    "06-登录锁定倒计时.png",
+    "07-上传进度汇总.png",
+    "08-发票池列表.png",
+    "09-原件预览.png",
+    "10-火车票复核抽屉.png",
+    "11-抬头异常上传汇总.png",
+    "12-红冲票抽屉无放行.png",
+    "13-A模式勾选小计.png",
+    "14-A模式补贴行.png",
+    "15-A批次详情.png",
+    "16-合并PDF预览.png",
+    "17-套打页.png",
+    "18-A模式已锁置灰.png",
+    "19-双标签抢票第二页提示.png",
+    "20-emp2改URL看他人批次.png",
+    "21-A模式新差旅标准.png",
+    "22-B2粘贴明细.png",
+    "23-B2配票看板.png",
+    "24-B2缺票撤销后看板.png",
+    "25-B2部分分摊看板.png",
+    "26-B2部分分摊提交拦截.png",
+    "27-B2补齐后看板.png",
+    "28-财务全部批次筛选.png",
+    "29-财务退回原因.png",
+    "30-撤销归档后.png",
+    "31-规则AI阈值.png",
+    "32-AI通道列表末四位.png",
+    "33-AI连通测试失败提示.png",
+    "34-AI通道失败上传结果.png",
+    "35-AI用量按姓名筛选.png",
+    "36-审计日志按姓名筛选.png",
+    "37-历史导入预览.png",
+    "38-历史票再传被拦.png"
+  ],
+  "downloads": {
+    "detail.xlsx": 6196,
+    "merged.pdf": 7013,
+    "voucher-kingdee.pdf": 4857,
+    "voucher-simaa.pdf": 5133
+  }
+}
