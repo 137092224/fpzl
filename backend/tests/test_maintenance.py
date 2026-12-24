@@ -111,6 +111,30 @@ def test_expire_draft_locks_a_mode(db):
     assert audit_row.detail["invoice_ids"] == [invoice.id]
 
 
+def test_expire_draft_locks_red_flushed_invoice_goes_to_held(db):
+    """QA-D3 协同：草稿期间被红冲的票过期释放后进 held 等财务处理，绝不回 available；同批正常票照常回 available。"""
+    user = make_user(db, "zhang", name="张三")
+    normal = make_invoice(db, user)
+    flushed = make_invoice(db, user, number="26987654321012345678", red_flushed_at=NOW - timedelta(hours=1))
+    batch = make_batch(db, user, invoice=5462)
+    normal_mapping = lock(db, normal, batch, 2731, NOW - timedelta(days=1))
+    flushed_mapping = lock(db, flushed, batch, 2731, NOW - timedelta(days=1))
+
+    released = maintenance.expire_draft_locks(db, now=NOW)
+    assert released == 2
+    db.refresh(normal)
+    db.refresh(flushed)
+    db.refresh(batch)
+    assert normal.status == "available"
+    assert flushed.status == "held"
+    assert flushed.locked_by_batch_id is None and flushed.lock_expires_at is None
+    assert flushed.red_flushed_at is not None  # 红冲标记保留，财务放行时仍能识别
+    db.refresh(normal_mapping)
+    db.refresh(flushed_mapping)
+    assert normal_mapping.released_at is not None and flushed_mapping.released_at is not None
+    assert (batch.invoice_total_cents, batch.grand_total_cents) == (0, 0)
+
+
 def test_expire_draft_locks_b2_cell_back_to_missing(db):
     user = make_user(db, "zhang")
     invoice = make_invoice(db, user)

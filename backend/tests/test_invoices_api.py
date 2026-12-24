@@ -498,3 +498,32 @@ def test_similar_reimbursed_invoices(client, db, storage):
     assert later.extra["suspect_duplicate"] == [{"invoice_id": first.id, "issue_date": "2026-02-11"}]  # 导入时已打标记
     similar = client.get(f"{BASE}/{later.id}/similar", headers=headers_of(client, "zhang")).json()
     assert [item["id"] for item in similar["items"]] == [first.id]
+
+
+def test_similar_hides_other_employees_from_employee_but_not_finance(client, db, storage):
+    """QA-D2：普通员工看相似票只见本人名下，不暴露他人姓名/票号/备注/发票 ID；财务、管理员看全量。"""
+    user = make_user(db, "zhang", name="张三")
+    first = import_files(db, storage, user, [("a.pdf", esh_pdf())])["a.pdf"]
+    first.status, first.reimbursed_at = "reimbursed", datetime(2026, 3, 1, tzinfo=UTC)
+    other_user = make_user(db, "li", name="李四")
+    others = import_files(db, storage, other_user, [("c.pdf", esh_pdf(number=THIRD_NUMBER))])["c.pdf"]
+    others.status, others.reimbursed_at = "reimbursed", datetime(2026, 3, 1, tzinfo=UTC)
+    others.remark = "李四的私密备注"
+    db.commit()
+    later = import_files(db, storage, user, [("b.pdf", esh_pdf(number=OTHER_NUMBER))])["b.pdf"]
+
+    resp = client.get(f"{BASE}/{later.id}/similar", headers=headers_of(client, "zhang"))
+    assert resp.status_code == 200
+    similar = resp.json()
+    assert [item["id"] for item in similar["items"]] == [first.id]
+    assert similar["total"] == 1
+    assert "李四" not in resp.text
+    assert THIRD_NUMBER not in resp.text
+    assert "李四的私密备注" not in resp.text
+
+    make_user(db, "fin", role="finance")
+    make_user(db, "boss", role="admin")
+    for username in ("fin", "boss"):
+        similar = client.get(f"{BASE}/{later.id}/similar", headers=headers_of(client, username)).json()
+        assert {item["id"] for item in similar["items"]} == {first.id, others.id}
+        assert similar["total"] == 2

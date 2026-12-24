@@ -30,8 +30,12 @@ def similar_reimbursed(
     issue_date,
     exclude_id: int | None = None,
     limit: int = 5,
+    only_user_id: int | None = None,
 ) -> list[Invoice]:
-    """销方、金额相同，开票日期相近，并且已经报销的发票。第三层软预警和“相似票”接口共用。"""
+    """销方、金额相同，开票日期相近，并且已经报销的发票。第三层软预警和“相似票”接口共用。
+
+    only_user_id 给定时只查这个人自己的票（QA-D2：普通员工看相似票不能看到
+    其他员工的姓名/票号/备注）；财务核对跨人重复报销时传 None 查全公司。"""
     if not seller_tax_no or total_cents is None or issue_date is None:
         return []
     window = timedelta(days=SIMILAR_DAYS)
@@ -43,6 +47,8 @@ def similar_reimbursed(
     )
     if exclude_id is not None:
         stmt = stmt.where(Invoice.id != exclude_id)
+    if only_user_id is not None:
+        stmt = stmt.where(Invoice.user_id == only_user_id)
     return list(db.scalars(stmt.order_by(Invoice.issue_date).limit(limit)))
 
 

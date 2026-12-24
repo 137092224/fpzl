@@ -47,7 +47,7 @@ log = logging.getLogger(__name__)
 def expire_draft_locks(db: Session, now: datetime | None = None) -> int:
     """释放已过期的草稿锁，返回释放的发票张数。
 
-    发票回 available、清锁定字段；对应的有效绑定记 released_at；B2 格子里这张票
+    发票回 available（已被红冲的回 held，见 QA-D3）、清锁定字段；对应的有效绑定记 released_at；B2 格子里这张票
     占的金额转回缺票；受影响批次的汇总按剩下的绑定/补贴/格子重算，保持
     grand = invoice + allowance + unvouchered 的约束成立。每个批次记一条
     batch.draft_expired 审计，操作人记批次主人。
@@ -120,7 +120,8 @@ def expire_draft_locks(db: Session, now: datetime | None = None) -> int:
             mapping.released_at = now
             if mapping.cell_match_id is not None:
                 _release_cell(db, mapping)
-        invoice.status = "available"
+        # QA-D3 协同：草稿期间被红冲的票释放后进 held 等财务处理，绝不回 available 被再次锁票报销
+        invoice.status = "held" if invoice.red_flushed_at is not None else "available"
         invoice.locked_by_batch_id = None
         invoice.lock_expires_at = None
     db.flush()
