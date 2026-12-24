@@ -82,7 +82,10 @@ def review(db: Session, invoice: Invoice, actor: User, body: ReviewRequest, ip: 
     if not checks.ok:
         raise AppError("VALIDATION_FAILED", "还有问题没解决，不能转为可用", 400, {"problems": checks.problems})
 
-    fingerprint = make_fingerprint(fields.invoice_number, fields.invoice_code)
+    # 非增值税票按类型+票号做指纹；万一还是算不出就沿用原指纹，绝不把 None 写进 fingerprint（NOT NULL 列）
+    fingerprint = (
+        make_fingerprint(fields.invoice_number, fields.invoice_code, fields.invoice_type) or invoice.fingerprint
+    )
     if fingerprint != invoice.fingerprint:  # 人工填上了票号，指纹按票号重算
         clash = db.scalar(select(Invoice.id).where(Invoice.fingerprint == fingerprint, Invoice.id != invoice.id))
         if clash is not None:

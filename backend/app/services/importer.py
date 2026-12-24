@@ -238,7 +238,9 @@ def _store_fields(
     extra_problems: tuple[str, ...] = (),
 ) -> FileOutcome:
     """票号查重与合并（R1、R19）→ 落库。直读和 AI 识别共用这一段，配额、文件落盘都在里面。"""
-    fingerprint = make_fingerprint(fields.invoice_number, fields.invoice_code) or f"IMG:{entry['sha256']}"
+    fingerprint = (
+        make_fingerprint(fields.invoice_number, fields.invoice_code, fields.invoice_type) or f"IMG:{entry['sha256']}"
+    )
     if fingerprint in context.created:
         return _merge_file(db, context, entry, db.get(Invoice, context.created[fingerprint]))
     existing_id = db.scalar(select(Invoice.id).where(Invoice.fingerprint == fingerprint))

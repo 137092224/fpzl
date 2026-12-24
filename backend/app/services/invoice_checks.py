@@ -98,11 +98,16 @@ def check_invoice(fields: InvoiceFields, today: date | None = None) -> CheckResu
     return result
 
 
-def make_fingerprint(number: str | None, code: str | None) -> str | None:
+def make_fingerprint(number: str | None, code: str | None, invoice_type: str | None = None) -> str | None:
     """R1 的防重依据。数电票：ELEC:号码；旧式票：VAT:代码:号码。
-    号码读不出、或者旧式票缺发票代码时返回 None，调用方改用文件哈希（IMG:哈希）。"""
+    非增值税票（火车票、行程单、定额票）没有 8/20 位数字票号，用 NONVAT:类型:票号做指纹，
+    长度截到指纹列的 80 字符以内。号码读不出、或者旧式票缺发票代码时返回 None，
+    调用方改用文件哈希（IMG:哈希）。"""
     number = (number or "").strip()
     code = (code or "").strip()
+    if invoice_type in NON_VAT_TYPES and number:
+        fingerprint = f"NONVAT:{invoice_type}:{number}"
+        return fingerprint if len(fingerprint) <= 80 else fingerprint[:80]
     if not number.isdigit():
         return None
     if code:

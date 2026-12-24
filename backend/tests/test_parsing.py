@@ -131,16 +131,76 @@ def test_minus_sign_u2212_is_read_as_negative():
         ),
     ]
     fields = extract_fields(rows, 396.85)
-    assert fields["合计金额"] == "−26.51" and fields["合计税额"] == "−0.80"
-    assert fields["价税合计(小写)"] == "−27.31"
+    assert fields["合计金额"] == "¥−26.51" and fields["合计税额"] == "−0.80"  # 税额前的 ¥ 被合计正则的分隔位吃掉，组里不带 ¥
+    assert fields["价税合计(小写)"] == "¥−27.31"
     assert (to_cents(fields["合计金额"]), to_cents(fields["价税合计(小写)"])) == (-2651, -2731)
 
 
 def test_tax_free_esh_pdf_treats_star_tax_as_zero():
     """P1-3：免税/不征税发票税额栏是 "***"，税额按 0 分处理，金额和价税合计照常读。"""
+    from app.services.importer import _fields_of
+
     invoice = parse_invoice(esh_pdf(amount="26.51", tax="***", total="26.51", upper="贰拾陆圆伍角壹分"))
     assert (invoice.amount_cents, invoice.tax_cents, invoice.total_cents) == (2651, 0, 2651)
     assert not invoice.is_red
+    assert invoice.items[0].tax_cents == 0  # 明细行税额 "***" 同样按 0 分处理
+    assert _fields_of(invoice)[1].ok is True  # 金额勾稽和明细合计都对得上，可以直接复核
+
+
+def _custom_esh_pdf(*, amount_line, tax_line, total_line, amount="26.51", tax="***", upper="贰拾陆圆伍角壹分"):
+    """和 factories.esh_pdf 同一版式，只改合计行和价税合计（小写）的写法。"""
+    lines = [
+        (20, 30, "电子发票（普通发票）"),
+        (20, 45, "购买方"),
+        (280, 45, "销售方"),
+        (20, 60, "名称：张三"),
+        (280, 60, f"名称：{SELLER}"),
+        (20, 75, "统一社会信用代码/纳税人识别号：" + BUYER_ID),
+        (280, 75, "统一社会信用代码/纳税人识别号：" + SELLER_ID),
+        (20, 100, "开票日期：2026年02月11日"),
+        (20, 115, f"发票号码：{NUMBER}"),
+        (20, 135, "项目名称"),
+        (200, 135, "税率"),
+        (250, 135, "税额"),
+        (300, 135, "金额"),
+        (20, 150, "*运输服务*客运服务费"),
+        (200, 150, "3%"),
+        (250, 150, tax),
+        (300, 150, amount),
+        (20, 165, "合计"),
+        (250, 165, amount_line),
+        (300, 165, tax_line),
+        (20, 180, f"价税合计（大写）{upper} （小写）{total_line}"),
+        (20, 195, "收款人：某甲  开票人：某乙"),
+    ]
+    return make_pdf(lines)
+
+
+def test_tax_free_total_without_yen_before_stars():
+    """P1：免税票合计行税额 "***" 前面没有 ¥ 也要认出来，税额按 0 分处理。"""
+    from app.services.importer import _fields_of
+
+    invoice = parse_invoice(_custom_esh_pdf(amount_line="¥26.51", tax_line="***", total_line="¥26.51"))
+    assert (invoice.amount_cents, invoice.tax_cents, invoice.total_cents) == (2651, 0, 2651)
+    assert not invoice.is_red
+    assert invoice.items[0].tax_cents == 0
+    assert _fields_of(invoice)[1].ok is True
+
+
+def test_red_total_with_minus_before_yen():
+    """P1：红字票负号写在 ¥ 前面（-¥26.51）也要认出来，触发 is_red。"""
+    invoice = parse_invoice(
+        _custom_esh_pdf(
+            amount_line="-¥26.51",
+            tax_line="-¥0.80",
+            total_line="-¥27.31",
+            amount="-26.51",
+            tax="-0.80",
+            upper="负贰拾柒圆叁角壹分",
+        )
+    )
+    assert invoice.is_red
+    assert (invoice.amount_cents, invoice.tax_cents, invoice.total_cents) == (-2651, -80, -2731)
 
 
 def test_same_invoice_with_different_bytes_still_gives_the_same_number():

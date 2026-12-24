@@ -55,6 +55,13 @@ ITEM_COLUMNS = [  # (表头关键字, 列名)，靠前的优先
 UPPER_DIGITS = "壹贰叁肆伍陆柒捌玖零拾佰仟万亿元圆角分整"
 
 
+def _tax_cents(raw: str | None) -> int | None:
+    """税额栏读数：免税/不征税发票印的是 "***"（前面可能还有 ¥），税额按 0 分处理；其他走 to_cents。"""
+    if raw is not None and raw.strip().replace("¥", "").replace("￥", "").strip() == "***":
+        return 0
+    return to_cents(raw)
+
+
 def group_rows(words: list, tol: float = ROW_TOL) -> list:
     """把 [(x0, y, x1, 词)] 按行归并：[(y, [(x0, x1, y, 词), ...]), ...]。"""
     rows = []
@@ -250,15 +257,19 @@ def extract_fields(rows: list, page_h: float) -> dict:
     m = re.search(r"开票日期\s*[:：]?\s*(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", flat_text)
     fields["开票日期"] = f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}" if m else None
     # 合计行：金额和税额各带一个货币符号，两个数的左右顺序在不同版面上不一样。
-    # 红字发票的金额是负数：负号有半角 -、全角 －、数学减号 − 三种写法；免税/不征税发票
-    # 的税额栏印的是 "***"，税额按 0 分处理（见 build_invoice）。
-    _amount = r"[-－−]?[\d,]+\.\d{2}"
+    # 红字发票的金额是负数：负号有半角 -、全角 －、数学减号 − 三种写法，负号可以在 ¥ 之前
+    # （-¥26.51）也可以在之后（¥-26.51）；免税/不征税发票的税额栏印的是 "***"，
+    # "***" 前面可能没有 ¥（合计 ¥26.51 ***），税额按 0 分处理（见 _tax_cents）。
+    _sign = r"[-－−]?"
+    _amount = rf"{_sign}[¥￥]?\s*{_sign}[\d,]+\.\d{{2}}"
     _tax = rf"(?:{_amount}|\*\*\*)"
-    m = re.search(rf"合\s*计\s*[¥￥]\s*({_amount})\s*[¥￥]\s*({_tax})", flat_text)
+    # 金额和税额之间的 ¥ 单独吃掉：税额是 "***" 时它前面可能有 ¥（¥***）也可能没有（***），
+    # 两种写法都要认；税额是金额时 ¥ 留在税额组里也不影响 to_cents
+    m = re.search(rf"合\s*计\s*({_amount})\s*[¥￥]?\s*({_tax})", flat_text)
     if m is None:
-        m = re.search(rf"[¥￥]\s*({_amount})\s*[¥￥]\s*({_tax})\s*合\s*计", flat_text)
+        m = re.search(rf"({_amount})\s*[¥￥]?\s*({_tax})\s*合\s*计", flat_text)
     fields["合计金额"], fields["合计税额"] = (m.group(1), m.group(2)) if m else (None, None)
-    fields["价税合计(小写)"] = first(rf"[（(]\s*小写\s*[)）]\s*[:：]?\s*[¥￥]?\s*({_amount})")
+    fields["价税合计(小写)"] = first(rf"[（(]\s*小写\s*[)）]\s*[:：]?\s*({_amount})")
     fields["价税合计(大写)"] = first(rf"[（(]\s*大写\s*[)）]\s*[:：]?\s*[¥￥]?\s*([{UPPER_DIGITS}]+)")
     label_ys = [y for _, y, _, w in flat if NAME_LABEL.match(w)]
     fields.update(parties(flat, min(label_ys) - 20 if header_y is not None and label_ys else None, header_y, footer_y))
@@ -271,7 +282,7 @@ def build_invoice(fields: dict, title: str, page_count: int, width_mm: float, he
     number, code = fields.get("发票号码"), fields.get("发票代码")
     items = []
     for row in fields["项目"]:
-        amount, tax = to_cents(row.get("金额")), to_cents(row.get("税额"))
+        amount, tax = to_cents(row.get("金额")), _tax_cents(row.get("税额"))
         items.append(
             ParsedItem(
                 name=(row.get("项目名称") or "").strip(),
@@ -292,9 +303,8 @@ def build_invoice(fields: dict, title: str, page_count: int, width_mm: float, he
             if item.extra.get(key) and key not in extra:
                 extra[key] = item.extra[key]
     total = to_cents(fields.get("价税合计(小写)"))
-    # 免税/不征税发票税额栏是 "***"：to_cents 读不出，税额按 0 分处理，而不是记成缺失
-    raw_tax = fields.get("合计税额")
-    tax_cents = 0 if raw_tax is not None and raw_tax.strip() == "***" else to_cents(raw_tax)
+    # 免税/不征税发票税额栏是 "***"：_tax_cents 按 0 分处理，而不是记成缺失
+    tax_cents = _tax_cents(fields.get("合计税额"))
     return ParsedInvoice(
         layout_type="vat_pdf" if code or (number and len(number) == 8) else "esh_pdf",
         invoice_type=_invoice_type(title),

@@ -381,6 +381,41 @@ def test_review_detects_an_invoice_that_is_already_in_the_pool(client, db, stora
     assert (response.status_code, response.json()["code"]) == (409, "STATE_CONFLICT")
 
 
+TRAIN_FIELDS = {
+    "invoice_type": "火车票",
+    "invoice_number": "E123456789",
+    "seller_name": "中国铁路",
+    "seller_tax_no": None,
+    "buyer_name": None,
+    "buyer_tax_no": None,
+    "issue_date": "2026-02-11",
+    "amount_cents": 2651,
+    "tax_cents": 0,
+    "total_cents": 2651,
+    "total_in_words": "贰拾陆圆伍角壹分",
+    "items": [{"name": "车票", "tax_category": None, "tax_rate": None, "amount_cents": 2651, "tax_cents": 0}],
+}
+
+
+def test_review_of_a_train_ticket_uses_a_nonvat_fingerprint(client, db, storage):
+    """P1：非增值税票（火车票）复核时按 NONVAT:类型:票号写指纹，不再写 None 报错；
+    第二张同票号的票复核时返回 409。"""
+    user = make_user(db, "zhang")
+    headers = headers_of(client, "zhang")
+    first = import_files(db, storage, user, [("t1.jpg", photo())])["t1.jpg"]
+    reviewed = client.post(f"{BASE}/{first.id}/review", headers=headers, json={"fields": TRAIN_FIELDS})
+    assert reviewed.status_code == 200, reviewed.text
+    assert (reviewed.json()["status"], reviewed.json()["invoice_number"]) == ("available", "E123456789")
+    db.refresh(first)
+    assert first.fingerprint == "NONVAT:火车票:E123456789"
+
+    second = import_files(db, storage, user, [("t2.jpg", photo() + b"\x00")])["t2.jpg"]
+    clash = client.post(f"{BASE}/{second.id}/review", headers=headers, json={"fields": TRAIN_FIELDS})
+    assert (clash.status_code, clash.json()["code"]) == (409, "STATE_CONFLICT")
+    db.refresh(second)
+    assert second.status == "pending_review"
+
+
 def test_reviewed_invoice_with_another_buyer_is_held(client, db, storage):
     user = make_user(db, "zhang", name="张三")
     invoice = import_files(db, storage, user, [("c.jpg", photo())], company=COMPANY)["c.jpg"]
