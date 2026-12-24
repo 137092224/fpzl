@@ -545,3 +545,150 @@ def test_list_batches_date_filter_uses_shanghai_midnight(client, db):
     assert [item["id"] for item in included["items"]] == [batch["id"]]
     excluded = client.get(BASE, headers=headers, params={"date_to": "2026-09-14"}).json()
     assert excluded["items"] == []
+
+
+def mark_red_flushed(db, invoice):
+    """模拟发票被红冲：只打标记、状态不动（红冲可能发生在锁票之后）。"""
+    invoice.red_flushed_at = datetime.now(UTC)
+    db.commit()
+    db.expire_all()
+    return invoice
+
+
+def test_red_flushed_invoice_cannot_be_locked_into_a_batch(client, db):
+    """QA-D3：被红冲的票（状态仍是 available）锁不上，单独建单报 409，混着好票建单时只进失败清单。"""
+    zhang = make_user(db, "zhang")
+    headers = headers_of(client, "zhang")
+    red = mark_red_flushed(db, make_invoice(db, zhang))
+    good = make_invoice(db, zhang, "住宿", 14000)
+
+    refused = create_a(client, headers, [red.id])
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "INVOICE_NOT_AVAILABLE"
+    assert refused.json()["detail"]["invoice_ids"] == [red.id]
+    assert client.get(BASE, headers=headers).json()["total"] == 0
+    db.expire_all()
+    assert db.get(Invoice, red.id).status == "available"
+
+    resp = create_a(client, headers, [red.id, good.id])
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["failed_invoice_ids"] == [red.id]
+    assert resp.json()["invoice_total_cents"] == 14000
+    db.expire_all()
+    assert db.get(Invoice, good.id).status == "draft_locked"
+
+
+def test_red_flushed_invoice_is_not_auto_matched_in_b2(client, db):
+    """QA-D3：B2 自动配票不拉被红冲的票，哪怕金额分类都对得上。"""
+    zhang = make_user(db, "zhang")
+    headers = headers_of(client, "zhang")
+    red = mark_red_flushed(db, make_invoice(db, zhang, "住宿", 14000))
+    good = make_invoice(db, zhang, "住宿", 14000)
+    batch = create_b2(
+        client,
+        headers,
+        [{"row_no": 1, "expense_date": "2026-09-14", "project": "住宿", "lodging_cents": 14000}],
+    ).json()
+    cell = batch["cells"][0]
+    assert cell["invoice_ids"] == [good.id]
+    assert cell["missing_cents"] == 0
+    db.expire_all()
+    assert db.get(Invoice, red.id).status == "available"
+    assert db.get(Invoice, good.id).status == "draft_locked"
+
+
+def test_red_flushed_invoice_does_not_appear_in_candidates(client, db):
+    """QA-D3：被红冲的票不出现在换票候选里。"""
+    zhang = make_user(db, "zhang")
+    headers = headers_of(client, "zhang")
+    good = make_invoice(db, zhang, "住宿", 14000)
+    close = make_invoice(db, zhang, "住宿", 15000)
+    red = mark_red_flushed(db, make_invoice(db, zhang, "住宿", 14000))
+    batch = create_b2(
+        client,
+        headers,
+        [{"row_no": 1, "expense_date": "2026-09-14", "project": "住宿", "lodging_cents": 14000}],
+    ).json()
+    cell = batch["cells"][0]
+    assert cell["invoice_ids"] == [good.id]
+    candidates = client.get(f"{BASE}/{batch['id']}/cells/{cell['id']}/candidates", headers=headers).json()
+    assert candidates["total"] == 2
+    assert [item["id"] for item in candidates["items"]] == [good.id, close.id]
+    assert red.id not in {item["id"] for item in candidates["items"]}
+
+
+def test_red_flushed_invoice_cannot_be_swapped_in(client, db):
+    """QA-D3：人工换票换入被红冲的票报 409。"""
+    zhang = make_user(db, "zhang")
+    headers = headers_of(client, "zhang")
+    good = make_invoice(db, zhang, "住宿", 14000)
+    red = mark_red_flushed(db, make_invoice(db, zhang, "住宿", 14000))
+    batch = create_b2(
+        client,
+        headers,
+        [{"row_no": 1, "expense_date": "2026-09-14", "project": "住宿", "lodging_cents": 14000}],
+    ).json()
+    cell = batch["cells"][0]
+    assert cell["invoice_ids"] == [good.id]
+    refused = client.post(
+        f"{BASE}/{batch['id']}/cells/{cell['id']}/swap", headers=headers, json={"invoice_ids": [red.id]}
+    )
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "INVOICE_NOT_AVAILABLE"
+    assert refused.json()["detail"]["invoice_ids"] == [red.id]
+    db.expire_all()
+    assert db.get(Invoice, red.id).status == "available"
+
+
+def test_submit_blocked_when_an_invoice_is_red_flushed_after_locking(client, db):
+    """QA-D3：锁票之后才被红冲的发票，提交时报 409 RED_FLUSHED_INVOICE，批次仍是草稿。"""
+    zhang = make_user(db, "zhang")
+    headers = headers_of(client, "zhang")
+    invoice = make_invoice(db, zhang)
+    batch = create_a(client, headers, [invoice.id]).json()
+    mark_red_flushed(db, invoice)
+    url = f"{BASE}/{batch['id']}"
+    refused = client.post(f"{url}/submit", headers=headers)
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "RED_FLUSHED_INVOICE"
+    assert refused.json()["detail"]["invoice_ids"] == [invoice.id]
+    assert client.get(url, headers=headers).json()["status"] == "draft"
+    db.expire_all()
+    assert db.get(Invoice, invoice.id).status == "draft_locked"
+
+
+def test_archive_blocked_when_an_invoice_is_red_flushed_after_submit(client, db):
+    """QA-D3：提交之后才被红冲的发票，归档时报 409 RED_FLUSHED_INVOICE，批次仍是已提交。"""
+    zhang = make_user(db, "zhang")
+    make_user(db, "fin", role="finance")
+    headers, finance = headers_of(client, "zhang"), headers_of(client, "fin")
+    invoice = make_invoice(db, zhang)
+    batch = create_a(client, headers, [invoice.id]).json()
+    url = f"{BASE}/{batch['id']}"
+    assert client.post(f"{url}/submit", headers=headers).status_code == 200
+    mark_red_flushed(db, invoice)
+    refused = client.post(f"{url}/archive", headers=finance)
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "RED_FLUSHED_INVOICE"
+    assert refused.json()["detail"]["invoice_ids"] == [invoice.id]
+    assert client.get(url, headers=headers).json()["status"] == "submitted"
+    db.expire_all()
+    assert db.get(Invoice, invoice.id).status == "submitted_locked"
+
+
+def test_releasing_a_red_flushed_invoice_goes_to_held(client, db):
+    """QA-D3：从草稿移出被红冲的票，回到 held 而不是 available；没被红冲的照常回 available。"""
+    zhang = make_user(db, "zhang")
+    headers = headers_of(client, "zhang")
+    red = make_invoice(db, zhang, "交通", 10000)
+    good = make_invoice(db, zhang, "住宿", 14000)
+    batch = create_a(client, headers, [red.id, good.id]).json()
+    mark_red_flushed(db, red)
+    url = f"{BASE}/{batch['id']}"
+    assert client.delete(f"{url}/invoices/{red.id}", headers=headers).status_code == 200
+    db.expire_all()
+    released = db.get(Invoice, red.id)
+    assert released.status == "held" and released.locked_by_batch_id is None
+    assert client.delete(f"{url}/invoices/{good.id}", headers=headers).status_code == 200
+    db.expire_all()
+    assert db.get(Invoice, good.id).status == "available"

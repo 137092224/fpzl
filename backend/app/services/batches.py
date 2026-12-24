@@ -443,23 +443,38 @@ def _apply_trip(batch: Batch, trip) -> None:
 
 
 def _lock_invoice(db: Session, batch: Batch, invoice_id: int, expiry: datetime) -> bool:
-    """条件更新锁一张票：只有本人、可用状态的票能锁上。锁不上返回 False，不抛错。"""
+    """条件更新锁一张票：只有本人、可用状态、没被红冲的票能锁上。锁不上返回 False，不抛错。"""
     claimed = db.execute(
         update(Invoice)
-        .where(Invoice.id == invoice_id, Invoice.user_id == batch.user_id, Invoice.status == "available")
+        .where(
+            Invoice.id == invoice_id,
+            Invoice.user_id == batch.user_id,
+            Invoice.status == "available",
+            Invoice.red_flushed_at.is_(None),
+        )
         .values(status="draft_locked", locked_by_batch_id=batch.id, lock_expires_at=expiry, updated_at=_now())
     ).rowcount
     return bool(claimed)
 
 
 def _release_invoices(db: Session, batch: Batch, invoice_ids: list[int] | None = None) -> None:
-    """把本批次锁着的票释放回可用。invoice_ids 为空表示全部。"""
+    """把本批次锁着的票释放：没被红冲的回可用，被红冲的回 held（不能再被锁进别的批次）。
+    invoice_ids 为空表示全部。"""
     stmt = update(Invoice).where(Invoice.locked_by_batch_id == batch.id, Invoice.status == "draft_locked")
     if invoice_ids is not None:
         if not invoice_ids:
             return
         stmt = stmt.where(Invoice.id.in_(invoice_ids))
-    db.execute(stmt.values(status="available", locked_by_batch_id=None, lock_expires_at=None, updated_at=_now()))
+    db.execute(
+        stmt.where(Invoice.red_flushed_at.is_(None)).values(
+            status="available", locked_by_batch_id=None, lock_expires_at=None, updated_at=_now()
+        )
+    )
+    db.execute(
+        stmt.where(Invoice.red_flushed_at.is_not(None)).values(
+            status="held", locked_by_batch_id=None, lock_expires_at=None, updated_at=_now()
+        )
+    )
 
 
 def _dedupe(ids: list[int]) -> list[int]:
@@ -645,6 +660,7 @@ def _rebuild_cells(
             select(Invoice).where(
                 Invoice.user_id == batch.user_id,
                 Invoice.status == "available",
+                Invoice.red_flushed_at.is_(None),
                 Invoice.category.is_not(None),
                 Invoice.total_cents.is_not(None),
                 Invoice.total_cents > 0,
@@ -862,6 +878,7 @@ def candidates(db: Session, batch: Batch, cell_id: int) -> list[tuple[Invoice, b
                 Invoice.category == cell.category,
                 Invoice.total_cents.is_not(None),
                 Invoice.total_cents > 0,
+                Invoice.red_flushed_at.is_(None),
                 (Invoice.status == "available") | (Invoice.locked_by_batch_id == batch.id),
             )
         )
@@ -912,6 +929,7 @@ def swap(db: Session, batch: Batch, user: User, cell_id: int, invoice_ids: list[
             or invoice.user_id != batch.user_id
             or not invoice.total_cents
             or invoice.total_cents <= 0
+            or invoice.red_flushed_at is not None
             or not (invoice.status == "available" or invoice.locked_by_batch_id == batch.id)
         ):
             unavailable.append(invoice_id)
@@ -1067,8 +1085,32 @@ def _check_fully_allocated(db: Session, batch: Batch, action: str) -> None:
         )
 
 
+def _check_not_red_flushed(db: Session, batch: Batch, action: str) -> None:
+    """批次里有被红冲的发票时，不能提交也不能归档。红冲可能发生在锁票之后，
+    所以这里按有效映射逐张核对，而不是只在锁票时拦。"""
+    red_flushed_ids = list(
+        db.scalars(
+            select(Invoice.id)
+            .join(BatchInvoiceMapping, BatchInvoiceMapping.invoice_id == Invoice.id)
+            .where(
+                BatchInvoiceMapping.batch_id == batch.id,
+                BatchInvoiceMapping.released_at.is_(None),
+                Invoice.red_flushed_at.is_not(None),
+            )
+            .order_by(Invoice.id)
+        )
+    )
+    if red_flushed_ids:
+        raise AppError(
+            "RED_FLUSHED_INVOICE",
+            f"批次里有发票已被红冲，不能{action}",
+            409,
+            {"invoice_ids": red_flushed_ids},
+        )
+
+
 def _check_submittable(db: Session, batch: Batch, action: str) -> None:
-    """提交/归档前统一校验：无缺票、非 0 元、发票全额分摊。
+    """提交/归档前统一校验：无缺票、非 0 元、发票全额分摊、没有被红冲的发票。
 
     缺票检查必须在 0 元检查之前：B2 全部格子缺票时 grand_total_cents
     为 0，若先查 0 元会错报 EMPTY_BATCH，掩盖真正的缺票问题。
@@ -1079,6 +1121,7 @@ def _check_submittable(db: Session, batch: Batch, action: str) -> None:
     if batch.grand_total_cents <= 0:
         raise AppError("EMPTY_BATCH", f"批次金额为 0，不能{action}", 409)
     _check_fully_allocated(db, batch, action)
+    _check_not_red_flushed(db, batch, action)
 
 
 def _transition_batch(db: Session, batch: Batch, from_status: str, values: dict) -> None:
