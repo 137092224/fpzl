@@ -2,6 +2,7 @@
 
 import io
 import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -35,7 +36,9 @@ from app.storage.deps import get_storage  # noqa: E402
 from app.storage.local import LocalStorage  # noqa: E402
 from app.worker import loop as worker  # noqa: E402
 
-TEST_DB = "zpt_test"
+TEST_DB = os.environ.get("ZPT_TEST_DB", "zpt_test").strip() or "zpt_test"
+if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", TEST_DB):
+    raise RuntimeError(f"非法的 ZPT_TEST_DB 库名：{TEST_DB!r}，只能包含字母、数字和下划线")
 ALL_TABLES = ", ".join(f'"{name}"' for name in Base.metadata.tables)
 
 
