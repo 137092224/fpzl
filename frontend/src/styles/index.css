@@ -1,0 +1,64 @@
+/* 全局样式。以 1280 像素及以上宽度的桌面浏览器为准（docs/06-页面清单.md 第 3 节），不做手机端 */
+:root {
+  --zpt-aside-bg: #1f2d3d;
+  --zpt-aside-text: #c8d3e0;
+  --zpt-page-bg: #f3f5f8;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: "Microsoft YaHei", "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+  font-size: 14px;
+  color: #303133;
+  background: var(--zpt-page-bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* 页面里的面板：白底、圆角、留白 */
+.panel {
+  background: #fff;
+  border-radius: 6px;
+  padding: 16px 20px;
+}
+
+/* 金额、票号这类要对齐的数字文本 */
+.numeric {
+  font-variant-numeric: tabular-nums;
+}
+
+.muted {
+  color: #909399;
+}
+
+.page-title {
+  margin: 0 0 16px;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.toolbar .spacer {
+  flex: 1;
+}
+
+.ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

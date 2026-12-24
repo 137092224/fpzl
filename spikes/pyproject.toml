@@ -1,0 +1,9 @@
+[project]
+name = "zpt-spikes"
+version = "0.1.0"
+description = "智票通技术验证脚本（票据解析、拼版），不属于正式代码"
+requires-python = ">=3.13"
+dependencies = [
+    "pymupdf>=1.25",
+    "lxml>=5.3",
+]
