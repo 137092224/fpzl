@@ -10,7 +10,9 @@
     真正的并发安全靠约束；撞车时这个文件按“重复”记，任务里的其他文件不受影响。
   - 每个文件处理完就提交一次，进度随时看得到；任务中途断掉，重启后接着处理没做完的文件。
   - 读不出票面的文件（扫描件、照片、OFD、不认识的版式）也建一条“待复核”的记录，票面字段为空，
-    等人工填写（R17：不猜字段）。
+    等人工填写（R17：不猜字段）。照片和无文字层的 PDF 例外：配了启用的 vision 通道时先走 AI
+    识别（第 4 片），识别结果过与直读相同的校验、置信度够高才可用，否则同样进待复核；
+    通道调用失败时该文件记 parse_failed 并说明原因，任务不崩溃。
   - 同一个任务里票号相同的文件合并成一条记录；XML 排在前面处理，票面字段取自结构化的 XML（R19）。
 """
 
@@ -27,12 +29,17 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.ai import extract as ai_extract
+from app.ai.client import AiCallError
+from app.ai.crypto import AiCryptoError
+from app.ai.extract import AiExtractError
 from app.audit import audit
-from app.models import ImportItem, ImportTask, Invoice, InvoiceFile, InvoiceItem, User
+from app.models import AiUsageLog, ImportItem, ImportTask, Invoice, InvoiceFile, InvoiceItem, User
+from app.models.invoice import CATEGORIES
 from app.parsing import NotAnInvoice, ParsedInvoice, UnreadableInvoice, parse_invoice
 from app.parsing.pdf_text import MM
 from app.schemas.invoice import InvoiceFields, InvoiceItemFields
-from app.services import rules
+from app.services import ai_models, rules
 from app.services.invoice_checks import (
     OTHER_CATEGORY,
     CheckResult,
@@ -82,6 +89,7 @@ class TaskContext:
     category_rules: dict
     company: dict
     hold_other_titles: bool
+    ai_confidence_threshold: int = 90  # 规则 ai.confidence_threshold，低于它 AI 结果进待复核
     created: dict[str, int] = field(default_factory=dict)  # 本任务里已入池的发票：指纹 → 发票号
     placed: list[str] = field(default_factory=list)  # 正在处理的文件里，已经复制到正式目录的路径
 
@@ -182,6 +190,7 @@ def _context(db: Session, task: ImportTask, storage: LocalStorage) -> TaskContex
         category_rules=rules.get_rule(db, "category.map"),
         company=rules.get_rule(db, "company.info"),
         hold_other_titles=rules.get_rule(db, "buyer.other_policy").get("action", "hold") == "hold",
+        ai_confidence_threshold=rules.get_rule(db, "ai.confidence_threshold").get("percent", 90),
     )
 
 
@@ -200,7 +209,8 @@ def _process_entry(db: Session, context: TaskContext, entry: dict) -> FileOutcom
         return FileOutcome("parse_failed", "不是能识别的发票文件，请上传 PDF、XML、OFD 或照片")
     except UnreadableInvoice as unreadable:
         try:
-            return _create_for_manual_entry(db, context, entry, unreadable)
+            outcome = _try_ai_extract(db, context, entry, unreadable)  # 配了视觉通道时先 AI 识别
+            return outcome if outcome is not None else _create_for_manual_entry(db, context, entry, unreadable)
         except QuotaExceeded as exc:
             return _quota_outcome(exc.shortfall)
 
@@ -208,21 +218,137 @@ def _process_entry(db: Session, context: TaskContext, entry: dict) -> FileOutcom
         return FileOutcome("red_invoice", _hold_flushed_invoice(db, context, parsed))
 
     fields, checks = _fields_of(parsed)  # 4. 字段校验（R3）
-
-    fingerprint = make_fingerprint(fields.invoice_number, fields.invoice_code) or f"IMG:{sha}"  # 5. 票号查重（R1、R19）
     try:
-        if fingerprint in context.created:
-            return _merge_file(db, context, entry, db.get(Invoice, context.created[fingerprint]))
-        existing_id = db.scalar(select(Invoice.id).where(Invoice.fingerprint == fingerprint))
-        if existing_id is not None:
-            existing = db.get(Invoice, existing_id)
-            if existing.user_id == task.user_id:
-                label = STATUS_LABELS[existing.status]
-                return FileOutcome("duplicate_invoice", f"这张发票你已经导入过（当前状态：{label}）")
-            return FileOutcome("duplicate_invoice", "这张发票已经被人导入，不能重复报销；有疑问请联系财务")
-        return _create_invoice(db, context, entry, parsed, fields, checks, fingerprint)
+        return _store_fields(db, context, entry, parsed, fields, checks)
     except QuotaExceeded as exc:
         return _quota_outcome(exc.shortfall)
+
+
+def _store_fields(
+    db: Session,
+    context: TaskContext,
+    entry: dict,
+    parsed: ParsedInvoice,
+    fields: InvoiceFields,
+    checks: CheckResult,
+    *,
+    parse_method: str = "direct",
+    ai_confidence: int | None = None,
+    ai_category: str | None = None,
+    extra_problems: tuple[str, ...] = (),
+) -> FileOutcome:
+    """票号查重与合并（R1、R19）→ 落库。直读和 AI 识别共用这一段，配额、文件落盘都在里面。"""
+    fingerprint = make_fingerprint(fields.invoice_number, fields.invoice_code) or f"IMG:{entry['sha256']}"
+    if fingerprint in context.created:
+        return _merge_file(db, context, entry, db.get(Invoice, context.created[fingerprint]))
+    existing_id = db.scalar(select(Invoice.id).where(Invoice.fingerprint == fingerprint))
+    if existing_id is not None:
+        existing = db.get(Invoice, existing_id)
+        if existing.user_id == context.task.user_id:
+            label = STATUS_LABELS[existing.status]
+            return FileOutcome("duplicate_invoice", f"这张发票你已经导入过（当前状态：{label}）")
+        return FileOutcome("duplicate_invoice", "这张发票已经被人导入，不能重复报销；有疑问请联系财务")
+    return _create_invoice(
+        db,
+        context,
+        entry,
+        parsed,
+        fields,
+        checks,
+        fingerprint,
+        parse_method=parse_method,
+        ai_confidence=ai_confidence,
+        ai_category=ai_category,
+        extra_problems=extra_problems,
+    )
+
+
+def _try_ai_extract(
+    db: Session, context: TaskContext, entry: dict, unreadable: UnreadableInvoice
+) -> FileOutcome | None:
+    """照片/扫描件走 AI 识别。没配启用的 vision 通道、或文件类型不适合识别时返回 None，
+    调用方按老样子建待复核记录等人工填写；通道调用失败返回 parse_failed（任务不崩溃）。
+
+    每次调用都写 ai_usage_logs（成功失败都写）。脱敏见 app/ai/extract.py 的说明：
+    提示词要求不输出身份证号等个人信息，落库前再过滤一遍；图片本身仍可能含
+    个人信息，发往外部接口前需确认服务商可接收。
+    """
+    if entry["kind"] not in ("image", "pdf") or unreadable.layout_type != "image":
+        return None  # OFD、不认识的版式、损坏的 PDF 不送 AI，人工填写
+    channel = ai_models.pick_vision_channel(db)
+    if channel is None:
+        return None
+    staged = context.storage.staged_path(context.task.id, entry["stored"])
+    try:
+        result = ai_extract.extract_invoice(
+            base_url=channel.base_url,
+            api_key=ai_models.decrypt_key(channel),
+            model=channel.model,
+            file_path=staged,
+            kind=entry["kind"],
+        )
+    except (AiCallError, AiExtractError, AiCryptoError) as exc:
+        _log_ai_usage(db, context, channel.id, ok=False, error=str(exc), exc=exc)
+        return FileOutcome("parse_failed", f"AI识别通道不可用：{exc}"[:512])
+    fields = result.fields
+    checks = check_invoice(fields)  # 与直读相同的校验（R3）
+    problems = []
+    if result.confidence < context.ai_confidence_threshold:
+        problems.append(f"AI识别置信度 {result.confidence} 低于阈值 {context.ai_confidence_threshold}，请人工复核")
+    geometry = _geometry(staged) if entry["kind"] == "pdf" else None
+    parsed = ParsedInvoice(
+        layout_type=unreadable.layout_type,
+        page_count=geometry.page_count if geometry else None,
+        page_width_mm=geometry.page_width_mm if geometry else None,
+        page_height_mm=geometry.page_height_mm if geometry else None,
+    )
+    try:
+        outcome = _store_fields(
+            db,
+            context,
+            entry,
+            parsed,
+            fields,
+            checks,
+            parse_method="ai",
+            ai_confidence=result.confidence,
+            ai_category=result.category,
+            extra_problems=tuple(problems),
+        )
+    except QuotaExceeded:
+        _log_ai_usage(db, context, channel.id, ok=True, result=result)
+        raise
+    _log_ai_usage(db, context, channel.id, ok=True, result=result, invoice_id=outcome.invoice_id)
+    return outcome
+
+
+def _log_ai_usage(
+    db: Session,
+    context: TaskContext,
+    model_config_id: int,
+    *,
+    ok: bool,
+    error: str | None = None,
+    result=None,
+    exc: Exception | None = None,
+    invoice_id: int | None = None,
+) -> None:
+    """记一行用量。随这个文件的导入结果一起提交，成功失败都留痕。"""
+    source = result if result is not None else exc
+    db.add(
+        AiUsageLog(
+            user_id=context.task.user_id,
+            model_config_id=model_config_id,
+            invoice_id=invoice_id,
+            purpose="extract",
+            input_tokens=getattr(source, "input_tokens", 0) or 0,
+            output_tokens=getattr(source, "output_tokens", 0) or 0,
+            latency_ms=getattr(source, "latency_ms", 0) or 0,
+            ok=ok,
+            error=error[:512] if error else None,
+        )
+    )
+    db.flush()
 
 
 def _quota_outcome(shortfall: int) -> FileOutcome:
@@ -280,9 +406,14 @@ def _create_invoice(
     fields: InvoiceFields,
     checks: CheckResult,
     fingerprint: str,
+    *,
+    parse_method: str = "direct",
+    ai_confidence: int | None = None,
+    ai_category: str | None = None,
+    extra_problems: tuple[str, ...] = (),
 ) -> FileOutcome:
     task = context.task
-    problems = list(checks.problems)
+    problems = list(dict.fromkeys([*extra_problems, *checks.problems]))
     extra = dict(fields.extra)
     amount, tax, total = fields.amount_cents, fields.tax_cents, fields.total_cents
     if amount is None or tax is None or amount < 0 or tax < 0:
@@ -294,6 +425,8 @@ def _create_invoice(
         total = amount + tax
 
     category, source = categorize(fields.items, context.category_rules)  # 6. 分类（R16）
+    if ai_category in CATEGORIES:  # AI 给的分类合法就用它，来源记 ai；不合法才用规则分类
+        category, source = ai_category, "ai"
     buyer_kind = judge_buyer(fields, context.user_name, context.company)  # 7. 抬头（R11）
     status, result = "available", "ok"
     if problems:
@@ -310,7 +443,8 @@ def _create_invoice(
     invoice = Invoice(
         user_id=task.user_id,
         status=status,
-        parse_method="direct",
+        parse_method=parse_method,
+        ai_confidence=ai_confidence,
         layout_type=parsed.layout_type,
         invoice_type=fields.invoice_type,
         invoice_number=fields.invoice_number,

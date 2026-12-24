@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.api import admin_rules, admin_users, auth, imports, invoices, system
+from app.api import admin_extra, admin_rules, admin_users, auth, batches, imports, invoices, outputs, system
 from app.core.config import get_settings
 from app.core.errors import register_handlers
 from app.core.logging import RequestLogMiddleware, setup_logging
@@ -50,6 +50,9 @@ def create_app() -> FastAPI:
     app.include_router(admin_rules.router, prefix="/api/v1")
     app.include_router(imports.router, prefix="/api/v1")
     app.include_router(invoices.router, prefix="/api/v1")
+    app.include_router(batches.router, prefix="/api/v1")
+    app.include_router(outputs.router, prefix="/api/v1")
+    app.include_router(admin_extra.router, prefix="/api/v1")
     return app
 
 

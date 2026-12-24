@@ -39,6 +39,14 @@ class Settings(BaseSettings):
     zip_max_uncompressed_bytes: int = 200 * 1024 * 1024
     request_max_bytes: int = 1024 * 1024  # 导入以外的接口，请求体的上限
     log_level: str = "INFO"
+    # AI 通道密钥的主密钥（环境变量 AI_MASTER_KEY）。任意字符串经 SHA-256 派生 32 字节，
+    # 或直接给 base64 编码的 32 字节。没配置时不能保存/解密通道密钥，AI 识别不可用；
+    # 换主密钥前必须先用旧主密钥把已存的通道密钥重新加密，否则旧密文解不开
+    ai_master_key: str = ""
+    # 调用 AI 通道的超时（秒）。视觉识别比普通请求慢，默认给 60 秒
+    ai_timeout_seconds: float = 60.0
+    # 历史发票导入（xlsx）的请求体上限，单独比全站默认值放宽
+    history_import_max_bytes: int = 20 * 1024 * 1024
 
     @property
     def storage_path(self) -> Path:

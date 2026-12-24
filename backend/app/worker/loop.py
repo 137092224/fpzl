@@ -1,4 +1,4 @@
-"""后台任务：认领导入任务并处理。
+"""后台任务：认领导入任务并处理，顺带跑维护任务（草稿过期、临时输出清理、一致性检查）。
 
 认领用一条带 FOR UPDATE SKIP LOCKED 的更新语句，多个 worker 同时认领也不会拿到同一个任务。
 认领时写一次心跳，之后每处理完一个文件更新一次；太久没有心跳的任务才算卡住，才放回队列。
@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.models import ImportTask
+from app.services import maintenance
 from app.services.importer import process_task
 from app.storage.deps import get_storage
 from app.storage.local import LocalStorage
@@ -26,6 +27,8 @@ log = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 3
 RECOVER_INTERVAL = 60.0  # 秒。跑着的时候每隔这么久检查一次有没有卡住的任务
+# 维护任务的间隔（秒）：草稿锁过期每分钟、临时输出清理每小时、一致性检查每天
+MAINTENANCE_INTERVALS = {"expire_drafts": 60.0, "cleanup_outputs": 3600.0, "consistency": 86400.0}
 GIVE_UP = "多次处理都没有完成，已停止重试。请重新上传；如果还是失败，请联系管理员"
 
 
@@ -89,9 +92,15 @@ def run_once(db: Session, storage: LocalStorage | None = None) -> int | None:
 
 
 def run_forever(db: Session, storage: LocalStorage, stop: threading.Event, poll_seconds: float) -> None:
-    """循环处理，直到 stop 被设置。单个任务的故障不会让循环停下。"""
+    """循环处理，直到 stop 被设置。单个任务的故障不会让循环停下。
+
+    维护任务（草稿过期每分钟、输出清理每小时、一致性检查每天）启动时先各跑一次，
+    之后按间隔跑；维护出错只记日志，不影响导入任务。run_once 的行为不变。
+    """
     _recover(db)
     last_check = time.monotonic()
+    last_maintenance: dict[str, float] = {}
+    _run_due_maintenance(db, storage, last_maintenance)
     while not stop.is_set():
         try:
             if run_once(db, storage) is None:
@@ -103,6 +112,32 @@ def run_forever(db: Session, storage: LocalStorage, stop: threading.Event, poll_
         if time.monotonic() - last_check >= RECOVER_INTERVAL:
             last_check = time.monotonic()
             _recover(db)
+        _run_due_maintenance(db, storage, last_maintenance)
+
+
+def due_maintenance(last_run: dict[str, float], now: float) -> list[str]:
+    """哪些维护任务到期了。没跑过的算到期（启动时先跑一次）。"""
+    return [
+        name
+        for name, interval in MAINTENANCE_INTERVALS.items()
+        if name not in last_run or now - last_run[name] >= interval
+    ]
+
+
+def _run_due_maintenance(db: Session, storage: LocalStorage, last_run: dict[str, float]) -> None:
+    now = time.monotonic()
+    for name in due_maintenance(last_run, now):
+        last_run[name] = now  # 先记时间：这次失败了也等下一个间隔再试，不每轮都撞
+        try:
+            if name == "expire_drafts":
+                maintenance.expire_draft_locks(db)
+            elif name == "cleanup_outputs":
+                maintenance.cleanup_outputs(db, storage)
+            else:
+                maintenance.consistency_check(db)
+        except Exception:
+            db.rollback()
+            log.exception("维护任务 %s 出错，稍后再试", name)
 
 
 def _recover(db: Session) -> None:
