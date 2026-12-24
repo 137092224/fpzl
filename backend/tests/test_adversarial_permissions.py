@@ -8,8 +8,7 @@ docs/05 接口清单的权限列、docs/07 通用验收「员工无法通过改�
 不泄漏对方的票号 / 姓名 / 备注。财务与管理员的合法权限同时断言为 200，
 避免把「全都 403」误当成安全。
 
-已知缺陷用 xfail(strict=True) 标记并注明缺陷编号，修复后会 XPASS 报错，
-提醒 AI-0 把标记摘掉；缺陷详情见 AI-4 交给 AI-0 的缺陷单。
+QA-D2 已由 AI-2 修复并摘除 xfail，转为常驻硬回归测试。
 """
 
 import hashlib
@@ -192,12 +191,8 @@ def test_invoice_detail_and_original_file_matrix(client, db, storage, actors):
         assert client.get("/api/v1/invoices/999999", headers=heads[role]).status_code == 404, role
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="QA-D2：similar 接口把他人已报销票的姓名/票号/备注整行返回给普通员工，"
-    "与「重复票不显示别人的姓名」的既定原则冲突；应过滤为本人或匿名化，财务保留全量",
-)
 def test_similar_invoices_must_not_identify_other_employees(client, db, actors):
+    """QA-D2 回归：similar 接口对普通员工只返回本人名下相似票，不暴露他人姓名/票号/备注；财务保留全量。"""
     users, heads = actors
     mine = make_invoice(db, users["a"], total=2731)
     # B 有一张同销方、同金额、日期相近的已报销票，带独有备注

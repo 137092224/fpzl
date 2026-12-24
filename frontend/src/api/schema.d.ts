@@ -375,6 +375,9 @@ export interface paths {
         /**
          * Similar Invoices
          * @description 第三层软预警用来看：销方、金额、日期相近的已报销发票。
+         *
+         *     QA-D2：普通员工只看得到自己名下的相似票，不暴露其他员工的姓名/票号/备注；
+         *     财务和管理员保留全公司结果，便于核对跨人重复报销。
          */
         get: operations["similar_invoices_api_v1_invoices__invoice_id__similar_get"];
         put?: never;

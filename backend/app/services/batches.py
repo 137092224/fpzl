@@ -1091,6 +1091,7 @@ def _check_not_red_flushed(db: Session, batch: Batch, action: str) -> None:
     red_flushed_ids = list(
         db.scalars(
             select(Invoice.id)
+            .distinct()
             .join(BatchInvoiceMapping, BatchInvoiceMapping.invoice_id == Invoice.id)
             .where(
                 BatchInvoiceMapping.batch_id == batch.id,

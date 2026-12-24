@@ -9,7 +9,7 @@
 - 非增值税火车票复核放宽项与不放宽项、防重指纹、跨用户防重不泄漏姓名；
 - C6 AI 红字票拦截（多种负号形态）、被红冲票的锁定（放行/锁票/复核/提交）。
 
-已知/潜在缺陷用 xfail(strict=True) 标记并注明缺陷编号，详情见缺陷单。
+QA-D1 与 QA-D3 已由 AI-2 / AI-1 修复并摘除 xfail，转为常驻硬回归测试。
 """
 
 import io
@@ -737,13 +737,8 @@ def test_ai_tax_only_negative_goes_to_review_never_available(db, storage, ai_cha
     assert (invoice.amount_cents, invoice.tax_cents, invoice.total_cents) == (None, None, None)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="QA-D1：AI 明确返回 invoice_type 含「红字」但金额为正（模型按绝对值读数）时，"
-    "importer 只看金额符号，红字票被当蓝字入池 available，违反 C6/R15；"
-    "应在 AI 路径同时拦截 invoice_type 含红字，提示词也应要求红字金额带负号",
-)
 def test_ai_red_invoice_type_with_positive_amounts_is_blocked(db, storage, ai_channel, monkeypatch):
+    """QA-D1 回归：AI 返回 invoice_type 含「红字」但金额为正时仍按红字拦截不入池。"""
     user = make_user(db, "zhang", name="张三")
     rules.seed(db, user.id)
     db.commit()
@@ -804,12 +799,8 @@ def test_red_flushed_held_invoice_cannot_be_released_or_locked(client, db):
     assert row.status == "held" and row.locked_by_batch_id is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="QA-D3：red_flushed_at 非空但 status 仍为 available 的票（红冲到达时票不在 held，"
-    "或历史脏数据）能被正常锁进批次；锁票条件应同时排除 red_flushed_at 非空",
-)
 def test_red_flushed_available_invoice_cannot_be_locked(client, db):
+    """QA-D3 回归：red_flushed_at 非空但 status 仍为 available 的票禁止被锁进批次。"""
     user = make_user(db, "zhang", name="张三")
     headers = headers_of(client, "zhang")
     flushed = make_invoice(db, user, status="available", red_flushed_at=datetime(2026, 12, 20, tzinfo=UTC))
@@ -824,13 +815,8 @@ def test_red_flushed_available_invoice_cannot_be_locked(client, db):
     assert db.get(Invoice, flushed.id).status != "draft_locked"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="QA-D3：票在草稿里被红冲（draft_locked + red_flushed_at 非空，importer 的 "
-    "HOLDABLE 不含 draft_locked）后，submit/archive 不查 red_flushed_at，"
-    "已红冲的票仍能提交并归档报销；提交/归档校验应拦截批次内被红冲的票",
-)
 def test_red_flushed_draft_locked_invoice_blocks_submit_and_archive(client, db):
+    """QA-D3 回归：草稿期间被红冲的票必须拦截提交与归档。"""
     user = make_user(db, "zhang", name="张三")
     make_user(db, "fin", role="finance")
     headers, finance = headers_of(client, "zhang"), headers_of(client, "fin")
