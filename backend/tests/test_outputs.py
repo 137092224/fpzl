@@ -6,19 +6,13 @@ import itertools
 from datetime import date
 
 import pymupdf
+import pytest
 from openpyxl import load_workbook
 
-from app.api import batches as batches_api
-from app.api import outputs as outputs_api
-from app.main import app
 from app.models import Invoice, InvoiceFile
+from app.outputs import merged as merged_output
 from tests.conftest import bearer, login, make_user
 from tests.factories import esh_pdf
-
-if not any(getattr(route, "path", "") == "/api/v1/batches" for route in app.routes):
-    app.include_router(batches_api.router, prefix="/api/v1")
-if not any(getattr(route, "path", "") == "/api/v1/print-offsets" for route in app.routes):
-    app.include_router(outputs_api.router, prefix="/api/v1")
 
 PASSWORD = "password123"
 _counter = itertools.count(1)
@@ -266,3 +260,84 @@ def test_print_offsets_save_and_upsert(client, db):
     listed = client.get("/api/v1/print-offsets?voucher_type=simaa", headers=headers).json()
     assert listed["total"] == 1 and listed["items"][0]["offset_x_mm"] == 2.0
     assert client.get("/api/v1/print-offsets?voucher_type=kingdee", headers=headers).json()["total"] == 0
+
+
+def _merged_entry(path, number: str, invoice_id: int) -> dict:
+    return {
+        "invoice_id": invoice_id,
+        "file_kind": "pdf",
+        "file_path": path,
+        "invoice_number": number,
+        "seller_name": "测试乙有限公司",
+        "category": "交通",
+        "total_cents": 21100,
+        "issue_date": date(2026, 9, 14),
+    }
+
+
+def _write_pdf(path, text: str = "invoice") -> None:
+    doc = pymupdf.open()
+    page = doc.new_page(width=210 * MM, height=140 * MM)
+    page.insert_text((20, 40), text, fontsize=12)
+    doc.save(path)
+    doc.close()
+
+
+def test_merged_pdf_corrupt_pdf_becomes_placeholder(tmp_path):
+    good = tmp_path / "good.pdf"
+    _write_pdf(good)
+    corrupt = tmp_path / "corrupt.pdf"
+    corrupt.write_bytes(b"this is not a pdf at all" * 16)
+    entries = [_merged_entry(good, "GOOD-1", 1), _merged_entry(corrupt, "BAD-2", 2)]
+    data = merged_output.build_merged_pdf(entries, layout="2up", tags=False)
+    doc = pymupdf.open(stream=data, filetype="pdf")
+    assert len(doc) == 1  # 好票一格 + 损坏票占位一格，不崩也不缺页
+    text = "".join(page.get_text() for page in doc)
+    assert "PDF 文件无法读取" in text
+    assert "BAD-2" in text
+
+
+def test_merged_pdf_closes_all_docs_on_success(tmp_path, monkeypatch):
+    first, second = tmp_path / "a.pdf", tmp_path / "b.pdf"
+    _write_pdf(first, "a")
+    _write_pdf(second, "b")
+    opened = []
+    real_open = pymupdf.open
+
+    def tracking_open(*args, **kwargs):
+        doc = real_open(*args, **kwargs)
+        opened.append(doc)
+        return doc
+
+    monkeypatch.setattr(merged_output.pymupdf, "open", tracking_open)
+    data = merged_output.build_merged_pdf(
+        [_merged_entry(first, "A-1", 1), _merged_entry(second, "B-2", 2)], layout="2up", tags=True
+    )
+    assert data.startswith(b"%PDF")
+    assert len(opened) == 3  # 两张源票 + 输出文档
+    assert all(doc.is_closed for doc in opened)
+
+
+def test_merged_pdf_closes_all_docs_on_draw_error(tmp_path, monkeypatch):
+    first, second = tmp_path / "a.pdf", tmp_path / "b.pdf"
+    _write_pdf(first, "a")
+    _write_pdf(second, "b")
+    opened = []
+    real_open = pymupdf.open
+
+    def tracking_open(*args, **kwargs):
+        doc = real_open(*args, **kwargs)
+        opened.append(doc)
+        return doc
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("draw failed")
+
+    monkeypatch.setattr(merged_output.pymupdf, "open", tracking_open)
+    monkeypatch.setattr(merged_output, "_draw_in_slot", boom)
+    with pytest.raises(RuntimeError, match="draw failed"):
+        merged_output.build_merged_pdf(
+            [_merged_entry(first, "A-1", 1), _merged_entry(second, "B-2", 2)], layout="2up", tags=False
+        )
+    assert len(opened) == 3  # 两张源票 + 输出文档，异常时也全部关闭
+    assert all(doc.is_closed for doc in opened)

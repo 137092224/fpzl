@@ -10,6 +10,7 @@ import io
 import re
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -47,6 +48,7 @@ FINANCE_ROLES = ("finance", "admin")
 # A 模式补贴归到五大类的哪一类：餐补归餐饮，差旅补贴和住宿节约归其他
 ALLOWANCE_CATEGORY = {"meal": "餐饮", "travel": "其他", "lodging_saving": "其他"}
 ROW_CATEGORY_FIELDS = matching.ROW_FIELDS
+SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
 def is_finance(user: User) -> bool:
@@ -100,6 +102,19 @@ def _require_draft(batch: Batch) -> None:
         raise AppError("STATE_CONFLICT", "只有草稿状态的批次可以修改", 409)
 
 
+def _lock_batch(db: Session, batch: Batch) -> Batch:
+    """写操作先锁 Batch 行再校验状态，防并发提交/删除与修改竞态（P0-3）。
+
+    with_for_update 写法沿用 services/invoices.py 的先例；SQLite 下该子句
+    被忽略、PostgreSQL 下是真行锁。锁后 refresh 拿最新状态与删除标记。
+    """
+    db.execute(select(Batch.id).where(Batch.id == batch.id).with_for_update())
+    db.refresh(batch)
+    if batch.deleted_at is not None:
+        raise not_found("批次")
+    return batch
+
+
 def list_batches(
     db: Session,
     user: User,
@@ -135,9 +150,9 @@ def list_batches(
     if source_mode:
         stmt = stmt.where(Batch.source_mode == source_mode)
     if date_from is not None:
-        stmt = stmt.where(Batch.created_at >= datetime.combine(date_from, time.min, tzinfo=UTC))
+        stmt = stmt.where(Batch.created_at >= datetime.combine(date_from, time.min, tzinfo=SHANGHAI))
     if date_to is not None:
-        stmt = stmt.where(Batch.created_at < datetime.combine(date_to + timedelta(days=1), time.min, tzinfo=UTC))
+        stmt = stmt.where(Batch.created_at < datetime.combine(date_to + timedelta(days=1), time.min, tzinfo=SHANGHAI))
     total = db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery())) or 0
     ordered = stmt.order_by(Batch.created_at.desc(), Batch.id.desc())
     batches = list(db.scalars(ordered.offset((page - 1) * page_size).limit(page_size)))
@@ -683,6 +698,7 @@ def _rebuild_cells(
 
 
 def update_batch(db: Session, batch: Batch, user: User, body: BatchUpdate, ip: str | None = None) -> Batch:
+    _lock_batch(db, batch)
     _require_draft(batch)
     changes: dict = {}
     for field_name in ("title", "voucher_type", "loan_cents", "meal_rate_cents", "meal_strategy"):
@@ -702,6 +718,7 @@ def update_batch(db: Session, batch: Batch, user: User, body: BatchUpdate, ip: s
 
 
 def delete_batch(db: Session, batch: Batch, user: User, ip: str | None = None) -> None:
+    _lock_batch(db, batch)
     if batch.status != "draft":
         raise AppError("STATE_CONFLICT", "只有草稿可以删除", 409)
     _release_invoices(db, batch)
@@ -716,6 +733,7 @@ def delete_batch(db: Session, batch: Batch, user: User, ip: str | None = None) -
 
 
 def add_invoices(db: Session, batch: Batch, user: User, invoice_ids: list[int], ip: str | None = None) -> list[int]:
+    _lock_batch(db, batch)
     _require_draft(batch)
     if batch.source_mode != "A":
         raise AppError("STATE_CONFLICT", "B2 模式通过明细行配票，不能直接追加发票", 409)
@@ -728,6 +746,7 @@ def add_invoices(db: Session, batch: Batch, user: User, invoice_ids: list[int], 
 
 
 def remove_invoice(db: Session, batch: Batch, user: User, invoice_id: int, ip: str | None = None) -> Batch:
+    _lock_batch(db, batch)
     _require_draft(batch)
     mappings = [item for item in active_mappings(db, batch.id) if item.invoice_id == invoice_id]
     if not mappings:
@@ -752,6 +771,7 @@ def remove_invoice(db: Session, batch: Batch, user: User, invoice_id: int, ip: s
 
 
 def replace_allowances(db: Session, batch: Batch, user: User, allowances, ip: str | None = None) -> Batch:
+    _lock_batch(db, batch)
     _require_draft(batch)
     if batch.source_mode != "A":
         raise AppError("STATE_CONFLICT", "B2 模式的补贴在明细行里体现，不能录补贴行", 409)
@@ -769,6 +789,7 @@ def replace_allowances(db: Session, batch: Batch, user: User, allowances, ip: st
 
 def replace_rows(db: Session, batch: Batch, user: User, body, ip: str | None = None) -> Batch:
     """整体替换明细行并重算配票。人工匹配不保留，无票支出标记按（行号, 分类）尽量保留。"""
+    _lock_batch(db, batch)
     _require_draft(batch)
     if batch.source_mode != "B2":
         raise AppError("STATE_CONFLICT", "只有 B2 模式有明细行", 409)
@@ -794,6 +815,7 @@ def replace_rows(db: Session, batch: Batch, user: User, body, ip: str | None = N
 
 def rematch(db: Session, batch: Batch, user: User, ip: str | None = None) -> Batch:
     """重新自动配票：先释放本批次已锁的票，再按当前明细行和餐补快照重算。"""
+    _lock_batch(db, batch)
     _require_draft(batch)
     if batch.source_mode != "B2":
         raise AppError("STATE_CONFLICT", "只有 B2 模式需要配票", 409)
@@ -868,7 +890,12 @@ def candidates(db: Session, batch: Batch, cell_id: int) -> list[tuple[Invoice, b
 
 
 def swap(db: Session, batch: Batch, user: User, cell_id: int, invoice_ids: list[int], ip: str | None = None) -> Batch:
-    """人工指定格子用哪些票。按给定顺序填满格子需要的发票金额，不够的记缺票。"""
+    """人工指定格子用哪些票。按给定顺序填满格子需要的发票金额，不够的记缺票。
+
+    草稿态允许大票部分分摊暂存（docs/10 口径 C4），但 submit/archive
+    前会硬拦截未全额分摊的票，未分摊余额不会被归档作废。
+    """
+    _lock_batch(db, batch)
     _require_draft(batch)
     if batch.source_mode != "B2":
         raise AppError("STATE_CONFLICT", "只有 B2 模式有格子可以换票", 409)
@@ -964,6 +991,7 @@ def set_unvouchered(
     db: Session, batch: Batch, user: User, cell_id: int, unvouchered: bool, ip: str | None = None
 ) -> Batch:
     """缺票和无票支出互转（R6）。标为无票支出后才能提交、归档。"""
+    _lock_batch(db, batch)
     _require_draft(batch)
     if batch.source_mode != "B2":
         raise AppError("STATE_CONFLICT", "只有 B2 模式有格子可以标无票支出", 409)
@@ -1001,6 +1029,58 @@ def _check_missing(db: Session, batch: Batch, action: str) -> None:
         )
 
 
+def _check_fully_allocated(db: Session, batch: Batch, action: str) -> None:
+    """口径 C4：被本批次锁定的每张票，分摊额之和必须等于票面金额。
+
+    草稿态允许 swap 大票部分分摊暂存；提交/归档前硬拦截，避免多余
+    金额归档作废、且与每日一致性检查口径一致。
+    """
+    rows = db.execute(
+        select(
+            BatchInvoiceMapping.invoice_id,
+            func.sum(BatchInvoiceMapping.allocated_cents),
+            Invoice.total_cents,
+        )
+        .join(Invoice, Invoice.id == BatchInvoiceMapping.invoice_id)
+        .where(
+            BatchInvoiceMapping.batch_id == batch.id,
+            BatchInvoiceMapping.released_at.is_(None),
+        )
+        .group_by(BatchInvoiceMapping.invoice_id, Invoice.total_cents)
+    ).all()
+    unallocated = [
+        {
+            "invoice_id": invoice_id,
+            "allocated_cents": int(allocated),
+            "total_cents": total,
+            "diff_cents": (total or 0) - int(allocated),
+        }
+        for invoice_id, allocated, total in rows
+        if total is None or int(allocated) != total
+    ]
+    if unallocated:
+        raise AppError(
+            "INVOICE_NOT_FULLY_ALLOCATED",
+            f"有发票未全额分摊，不能{action}；把未分摊余额配到格子或移出该发票后再试",
+            409,
+            {"invoice_ids": [item["invoice_id"] for item in unallocated], "unallocated": unallocated},
+        )
+
+
+def _check_submittable(db: Session, batch: Batch, action: str) -> None:
+    """提交/归档前统一校验：无缺票、非 0 元、发票全额分摊。
+
+    缺票检查必须在 0 元检查之前：B2 全部格子缺票时 grand_total_cents
+    为 0，若先查 0 元会错报 EMPTY_BATCH，掩盖真正的缺票问题。
+    无缺票的 0 元批次（A 模式空批次、B2 全零明细）仍报 EMPTY_BATCH。
+    """
+    recalc(db, batch)
+    _check_missing(db, batch, action)
+    if batch.grand_total_cents <= 0:
+        raise AppError("EMPTY_BATCH", f"批次金额为 0，不能{action}", 409)
+    _check_fully_allocated(db, batch, action)
+
+
 def _transition_batch(db: Session, batch: Batch, from_status: str, values: dict) -> None:
     claimed = db.execute(
         update(Batch)
@@ -1022,11 +1102,12 @@ def _transition_invoices(db: Session, batch: Batch, from_status: str, values: di
 
 
 def submit(db: Session, batch: Batch, user: User, ip: str | None = None) -> Batch:
+    _lock_batch(db, batch)
     if batch.status == "submitted":
         return batch  # 幂等：已经提交了直接成功
     if batch.status != "draft":
         raise AppError("STATE_CONFLICT", "已归档的批次不能提交", 409)
-    _check_missing(db, batch, "提交")
+    _check_submittable(db, batch, "提交")
     _transition_batch(
         db,
         batch,
@@ -1048,6 +1129,9 @@ def submit(db: Session, batch: Batch, user: User, ip: str | None = None) -> Batc
 
 
 def withdraw(db: Session, batch: Batch, user: User, ip: str | None = None) -> Batch:
+    _lock_batch(db, batch)
+    if batch.status == "draft":
+        return batch  # 幂等：已撤回（目标状态达成）直接成功，不重复审计
     if batch.status != "submitted":
         raise AppError("STATE_CONFLICT", "只有已提交的批次可以撤回", 409)
     _transition_batch(db, batch, "submitted", {"status": "draft", "submitted_at": None, "submitted_by": None})
@@ -1059,6 +1143,9 @@ def withdraw(db: Session, batch: Batch, user: User, ip: str | None = None) -> Ba
 
 
 def return_batch(db: Session, batch: Batch, user: User, reason: str, ip: str | None = None) -> Batch:
+    _lock_batch(db, batch)
+    if batch.status == "draft":
+        return batch  # 幂等：已退回直接成功，不重复审计
     if batch.status != "submitted":
         raise AppError("STATE_CONFLICT", "只有已提交的批次可以退回", 409)
     _transition_batch(
@@ -1082,11 +1169,12 @@ def return_batch(db: Session, batch: Batch, user: User, reason: str, ip: str | N
 
 
 def archive(db: Session, batch: Batch, user: User, ip: str | None = None) -> Batch:
+    _lock_batch(db, batch)
     if batch.status == "archived":
         return batch  # 幂等
     if batch.status != "submitted":
         raise AppError("STATE_CONFLICT", "只有已提交的批次可以归档", 409)
-    _check_missing(db, batch, "归档")
+    _check_submittable(db, batch, "归档")
     _transition_batch(db, batch, "submitted", {"status": "archived", "archived_at": _now(), "archived_by": user.id})
     _transition_invoices(
         db,
@@ -1101,6 +1189,9 @@ def archive(db: Session, batch: Batch, user: User, ip: str | None = None) -> Bat
 
 
 def unarchive(db: Session, batch: Batch, user: User, reason: str, ip: str | None = None) -> Batch:
+    _lock_batch(db, batch)
+    if batch.status == "submitted":
+        return batch  # 幂等：已撤销归档直接成功，不重复审计
     if batch.status != "archived":
         raise AppError("STATE_CONFLICT", "只有已归档的批次可以撤销归档", 409)
     _transition_batch(db, batch, "archived", {"status": "submitted", "archived_at": None, "archived_by": None})

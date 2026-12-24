@@ -329,6 +329,7 @@ def _voucher_data(db, batch: Batch, voucher_type: str) -> dict:
         "rows": rows,
         "grand_total_cents": batch.grand_total_cents,
         "loan_cents": batch.loan_cents,
+        # 报销 - 借款：正数公司应补员工、负数员工应退公司、零不退不补（口径 C1）
         "refund_cents": batch.grand_total_cents - batch.loan_cents,
         "invoice_count": counts.get(batch.id, 0),
     }
