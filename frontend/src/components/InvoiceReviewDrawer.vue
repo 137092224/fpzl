@@ -319,7 +319,7 @@ async function release(kind: "company" | "self") {
   <el-drawer
     v-model="visible"
     :title="title"
-    size="76%"
+    size="86%"
     :destroy-on-close="true"
     :close-on-click-modal="false"
   >
@@ -383,7 +383,7 @@ async function release(kind: "company" | "self") {
           ref="formRef"
           :model="form"
           :rules="rules"
-          label-width="92px"
+          label-position="top"
           :disabled="!editable || saving"
           class="review-fields"
         >
@@ -421,13 +421,13 @@ async function release(kind: "company" | "self") {
               </el-form-item>
             </el-col>
           </el-row>
-          <el-row :gutter="16">
-            <el-col :span="16">
+          <el-row :gutter="12">
+            <el-col :span="14">
               <el-form-item label="销售方" prop="seller_name">
                 <el-input v-model="form.seller_name" maxlength="128" />
               </el-form-item>
             </el-col>
-            <el-col :span="8">
+            <el-col :span="10">
               <el-form-item
                 label="销售方税号"
                 prop="seller_tax_no"
@@ -437,20 +437,20 @@ async function release(kind: "company" | "self") {
               </el-form-item>
             </el-col>
           </el-row>
-          <el-row :gutter="16">
-            <el-col :span="16">
+          <el-row :gutter="12">
+            <el-col :span="14">
               <el-form-item label="购买方" prop="buyer_name">
                 <el-input v-model="form.buyer_name" maxlength="128" placeholder="发票开给谁" />
               </el-form-item>
             </el-col>
-            <el-col :span="8">
+            <el-col :span="10">
               <el-form-item label="购买方税号" prop="buyer_tax_no">
                 <el-input v-model="form.buyer_tax_no" maxlength="20" placeholder="个人抬头可以不填" />
               </el-form-item>
             </el-col>
           </el-row>
-          <el-row :gutter="16">
-            <el-col :span="8">
+          <el-row :gutter="12">
+            <el-col :span="10">
               <el-form-item label="开票日期" prop="issue_date">
                 <el-date-picker
                   v-model="form.issue_date"
@@ -463,7 +463,7 @@ async function release(kind: "company" | "self") {
                 />
               </el-form-item>
             </el-col>
-            <el-col :span="16">
+            <el-col :span="14">
               <el-form-item label="分类">
                 <el-select
                   v-model="form.category"
@@ -481,28 +481,28 @@ async function release(kind: "company" | "self") {
               </el-form-item>
             </el-col>
           </el-row>
-          <el-row :gutter="16">
-            <el-col :span="8">
+          <el-row :gutter="12">
+            <el-col :span="7">
               <el-form-item label="合计金额" prop="amount">
                 <el-input v-model="form.amount" inputmode="decimal" placeholder="不含税，元"
                   ><template #append>元</template></el-input
                 >
               </el-form-item>
             </el-col>
-            <el-col :span="8">
+            <el-col :span="7">
               <el-form-item label="合计税额" prop="tax">
                 <el-input v-model="form.tax" inputmode="decimal" placeholder="税额，元"
                   ><template #append>元</template></el-input
                 >
               </el-form-item>
             </el-col>
-            <el-col :span="8">
+            <el-col :span="10">
               <el-form-item label="价税合计" prop="total">
-                <el-input v-model="form.total" inputmode="decimal" placeholder="票面印的价税合计">
+                <el-input v-model="form.total" inputmode="decimal" placeholder="价税合计，元">
                   <template #append>
                     <el-tooltip :disabled="!amountPlusTax" content="按合计金额加合计税额填入" placement="top">
                       <el-button :disabled="!amountPlusTax" @click="form.total = amountPlusTax"
-                        >= 金额+税额</el-button
+                        >= 合计</el-button
                       >
                     </el-tooltip>
                   </template>
@@ -521,32 +521,32 @@ async function release(kind: "company" | "self") {
           <el-form-item label="明细行">
             <div class="items">
               <el-table :data="form.items" size="small" empty-text="还没有明细行">
-                <el-table-column label="项目名称" min-width="200">
+                <el-table-column label="项目名称" min-width="150">
                   <template #default="{ row }">
                     <el-input v-model="row.name" maxlength="128" placeholder="项目名称" />
                   </template>
                 </el-table-column>
-                <el-table-column label="税收分类" width="150">
+                <el-table-column label="税收分类" width="110">
                   <template #default="{ row }">
                     <el-input v-model="row.tax_category" maxlength="64" />
                   </template>
                 </el-table-column>
-                <el-table-column label="税率" width="90">
+                <el-table-column label="税率" width="76">
                   <template #default="{ row }">
                     <el-input v-model="row.tax_rate" maxlength="16" placeholder="如 6%" />
                   </template>
                 </el-table-column>
-                <el-table-column label="金额（元）" width="140">
+                <el-table-column label="金额（元）" width="110">
                   <template #default="{ row }">
                     <el-input v-model="row.amount" inputmode="decimal" />
                   </template>
                 </el-table-column>
-                <el-table-column label="税额（元）" width="140">
+                <el-table-column label="税额（元）" width="110">
                   <template #default="{ row }">
                     <el-input v-model="row.tax" inputmode="decimal" />
                   </template>
                 </el-table-column>
-                <el-table-column width="56" align="center">
+                <el-table-column width="44" align="center">
                   <template #default="{ $index }">
                     <el-button
                       link
@@ -611,7 +611,7 @@ async function release(kind: "company" | "self") {
 }
 
 .review-preview {
-  flex: 0 0 46%;
+  flex: 0 0 42%;
   min-width: 0;
 }
 

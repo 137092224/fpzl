@@ -859,6 +859,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/user-options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List User Options
+         * @description 供财务和管理员按姓名筛选批次/审计/AI 用量使用（QA-E3），只返回最小非敏感字段。
+         */
+        get: operations["list_user_options_api_v1_admin_user_options_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/history-import": {
         parameters: {
             query?: never;
@@ -2009,6 +2029,13 @@ export interface components {
             /** Total */
             total: number;
         };
+        /** PageResult[UserOption] */
+        PageResult_UserOption_: {
+            /** Items */
+            items: components["schemas"]["UserOption"][];
+            /** Total */
+            total: number;
+        };
         /** PageResult[UserWithStats] */
         PageResult_UserWithStats_: {
             /** Items */
@@ -2206,6 +2233,20 @@ export interface components {
              * @default 1073741824
              */
             storage_quota_bytes: number;
+        };
+        /**
+         * UserOption
+         * @description 按人筛选下拉用的最小用户简表（QA-E3）：财务和管理员可读，不暴露配额/用量/密码状态。
+         */
+        UserOption: {
+            /** Id */
+            id: number;
+            /** Username */
+            username: string;
+            /** Name */
+            name: string;
+            /** Is Active */
+            is_active: boolean;
         };
         /** UserPublic */
         UserPublic: {
@@ -4125,6 +4166,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminStats"];
+                };
+            };
+        };
+    };
+    list_user_options_api_v1_admin_user_options_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageResult_UserOption_"];
                 };
             };
         };

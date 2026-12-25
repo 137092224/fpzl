@@ -130,6 +130,7 @@ export type AiUsageResult = Schema<"AiUsagePage">;
 export type AuditLogItem = Schema<"AuditLogItem">;
 export type AdminStats = Schema<"AdminStats">;
 export type HistoryImportResult = Schema<"HistoryImportResult">;
+export type UserOption = Schema<"UserOption">;
 
 export type BatchListQuery = NonNullable<paths["/api/v1/batches"]["get"]["parameters"]["query"]>;
 export type AiUsageQuery = NonNullable<paths["/api/v1/admin/ai-usage"]["get"]["parameters"]["query"]>;
@@ -342,6 +343,7 @@ export const adminExtraApi = {
   auditLogs: (query: AuditLogQuery = {}) =>
     api(() => client.GET("/api/v1/admin/audit-logs", { params: { query: cleanQuery({ ...query }) } })),
   stats: () => api(() => client.GET("/api/v1/admin/stats")),
+  userOptions: () => api(() => client.GET("/api/v1/admin/user-options")),
   historyImport: (file: File, preview: boolean, userId?: number) => {
     const form = new FormData();
     form.append("file", file);

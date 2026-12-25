@@ -3266,6 +3266,33 @@
         ]
       }
     },
+    "/api/v1/admin/user-options": {
+      "get": {
+        "tags": [
+          "后台·AI与统计"
+        ],
+        "summary": "List User Options",
+        "description": "供财务和管理员按姓名筛选批次/审计/AI 用量使用（QA-E3），只返回最小非敏感字段。",
+        "operationId": "list_user_options_api_v1_admin_user_options_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageResult_UserOption_"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/admin/history-import": {
       "post": {
         "tags": [
@@ -6877,6 +6904,27 @@
         ],
         "title": "PageResult[RulePublic]"
       },
+      "PageResult_UserOption_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UserOption"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "PageResult[UserOption]"
+      },
       "PageResult_UserWithStats_": {
         "properties": {
           "items": {
@@ -7395,6 +7443,35 @@
           "name"
         ],
         "title": "UserCreate"
+      },
+      "UserOption": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "username": {
+            "type": "string",
+            "title": "Username"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "is_active": {
+            "type": "boolean",
+            "title": "Is Active"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "username",
+          "name",
+          "is_active"
+        ],
+        "title": "UserOption",
+        "description": "按人筛选下拉用的最小用户简表（QA-E3）：财务和管理员可读，不暴露配额/用量/密码状态。"
       },
       "UserPublic": {
         "properties": {

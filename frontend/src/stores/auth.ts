@@ -4,7 +4,7 @@ import { computed, ref } from "vue";
 import { defineStore } from "pinia";
 
 import type { components } from "@/api/schema.d.ts";
-import { client } from "@/api/client";
+import { client, setAccessTokenProvider } from "@/api/client";
 import { ApiError, toApiError } from "@/api/errors";
 import { createTabChannel, createTabLock, TokenRefresher } from "@/auth/crossTab";
 import type { FreshToken, TabChannel } from "@/auth/crossTab";
@@ -49,6 +49,9 @@ export const useAuthStore = defineStore("auth", () => {
   const user = ref<UserPublic | null>(null);
   const token = ref("");
   const expiresAt = ref(0); // 令牌过期的时刻，毫秒时间戳
+
+  // 注册到 openapi-fetch 中间件：所有带类型接口（含 reloadUser）自动带上最新 Authorization 头（QA-E1）
+  setAccessTokenProvider(() => token.value);
 
   const isLoggedIn = computed(() => token.value !== "" && user.value !== null);
   const mustChangePassword = computed(() => user.value?.must_change_password === true);
@@ -124,9 +127,11 @@ export const useAuthStore = defineStore("auth", () => {
         if (message.type === "token") adopt(message.token);
         else clear();
       });
-      document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible" && token.value) void ensureToken().catch(() => {});
-      });
+      if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", () => {
+          if (document.visibilityState === "visible" && token.value) void ensureToken().catch(() => {});
+        });
+      }
       await refreshSession().catch(() => {}); // 没有 Cookie 或者已过期：就是没登录，不算错
     })();
     return started;
@@ -154,15 +159,16 @@ export const useAuthStore = defineStore("auth", () => {
 
   async function login(username: string, password: string): Promise<void> {
     let data: LoginResponse | undefined;
+    let error: unknown;
     let response: Response;
     try {
-      ({ data, response } = await client.POST("/api/v1/auth/login", {
+      ({ data, error, response } = await client.POST("/api/v1/auth/login", {
         body: { username: username.trim(), password },
       }));
     } catch {
       throw new ApiError("连不上服务器，请检查网络后重试", "NETWORK", 0);
     }
-    if (!response.ok || !data) throw await toApiError(response);
+    if (!response.ok || !data) throw await toApiError(response, error);
     adopt(toFresh(data));
   }
 

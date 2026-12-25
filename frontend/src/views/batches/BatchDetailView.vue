@@ -70,10 +70,32 @@ function applyDetail(detail: BatchDetail) {
   }
 }
 
+function formatFailure(caught: unknown): string {
+  const base = errorText(caught);
+  if (
+    caught instanceof ApiError &&
+    caught.code === "INVOICE_NOT_FULLY_ALLOCATED" &&
+    Array.isArray(caught.detail["unallocated"])
+  ) {
+    const parts = (caught.detail["unallocated"] as Array<Record<string, unknown>>)
+      .map((item) => {
+        const id = item["invoice_id"];
+        const diff = item["diff_cents"];
+        return typeof id === "number" && typeof diff === "number"
+          ? `发票 #${id} 差额 ${formatCents(diff)} 元`
+          : null;
+      })
+      .filter((text): text is string => text !== null);
+    if (parts.length) return `${base}（${parts.join("；")}）`;
+  }
+  return base;
+}
+
 async function reportFailure(caught: unknown) {
-  ElMessage.error(errorText(caught));
-  if (caught instanceof ApiError && caught.status === 409) {
-    ElMessage.warning("数据已被别人改动，已刷新为最新状态");
+  ElMessage.error(formatFailure(caught));
+  // QA-E7：只有并发状态冲突才提示已刷新；部分分摊 / 缺票 / 空批次 / 红冲等业务校验 409 只显示后端具体原因
+  if (caught instanceof ApiError && caught.code === "STATE_CONFLICT") {
+    ElMessage.warning("数据状态已变化，已刷新为最新状态");
     await load();
   }
 }
@@ -480,6 +502,12 @@ function paramsText(params: Record<string, unknown>): string {
           <div class="head-actions">
             <el-button :icon="Refresh" title="刷新" @click="load" />
             <template v-if="batch.status === 'draft'">
+              <el-button
+                v-if="isOwner && batch.source_mode === 'B2'"
+                @click="router.push({ name: 'b2', query: { batch: batch.id } })"
+              >
+                去 B2 页编辑
+              </el-button>
               <el-button v-if="isOwner" type="primary" :loading="busy" @click="submit">提交</el-button>
               <el-button v-if="isOwner" type="danger" plain :loading="busy" @click="removeDraft">
                 删除草稿

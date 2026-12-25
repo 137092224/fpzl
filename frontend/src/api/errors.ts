@@ -41,10 +41,24 @@ function isEnvelope(value: unknown): value is Envelope {
   return typeof record["code"] === "string" && typeof record["message"] === "string";
 }
 
-/** 把一个不成功的响应翻译成 ApiError。响应体可能是后端的统一格式，也可能是纯文本（比如请求体过大时的 413）。 */
-export async function toApiError(response: Response): Promise<ApiError> {
+/**
+ * 把一个不成功的响应翻译成 ApiError。
+ * openapi-fetch 已经消费响应流并把解析后的错误体放在 error 字段里，调用方应传 parsedError，
+ * 避免再次读空的 response.text() 丢弃后端的 { code, message, detail } 信封（QA-E2）。
+ */
+export async function toApiError(response: Response, parsedError?: unknown): Promise<ApiError> {
+  const requestId = response.headers.get("x-request-id");
+  if (parsedError !== undefined) {
+    if (isEnvelope(parsedError)) {
+      return new ApiError(parsedError.message, parsedError.code, response.status, parsedError.detail ?? {});
+    }
+    if (typeof parsedError === "string") {
+      return apiErrorFrom(response.status, parsedError, requestId);
+    }
+    return apiErrorFrom(response.status, "", requestId);
+  }
   const text = await response.text().catch(() => "");
-  return apiErrorFrom(response.status, text, response.headers.get("x-request-id"));
+  return apiErrorFrom(response.status, text, requestId);
 }
 
 /** 上传用的是 XMLHttpRequest，拿不到 Response 对象，所以单独给一个按状态码和正文构造的入口 */

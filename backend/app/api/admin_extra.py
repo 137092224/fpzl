@@ -32,6 +32,7 @@ from app.schemas.admin_extra import (
     AuditLogItem,
     HistoryImportResult,
     MonthlyImport,
+    UserOption,
 )
 from app.schemas.common import PageResult
 from app.services import ai_models, maintenance
@@ -266,6 +267,17 @@ def _monthly_imports(db) -> list[MonthlyImport]:
         if key in counts:
             counts[key] = int(count)
     return [MonthlyImport(month=f"{year:04d}-{month:02d}", count=counts[(year, month)]) for year, month in months]
+
+
+# ---------------------------------------------------------------- 用户简表（按人筛选）
+
+
+@router.get("/user-options")
+def list_user_options(db: DB, _: Finance) -> PageResult[UserOption]:
+    """供财务和管理员按姓名筛选批次/审计/AI 用量使用（QA-E3），只返回最小非敏感字段。"""
+    users = db.scalars(select(User).order_by(User.id)).all()
+    items = [UserOption.model_validate(user) for user in users]
+    return PageResult[UserOption](items=items, total=len(items))
 
 
 # ---------------------------------------------------------------- 历史导入

@@ -12,7 +12,7 @@ type OkData<R> = Awaited<R> extends infer T ? (T extends { data?: infer D } ? No
 export async function api<R extends CallResult>(call: () => R, again = true): Promise<OkData<R>> {
   const auth = useAuthStore();
   await auth.ensureToken();
-  const send = async (): Promise<{ data?: unknown; response: Response }> => {
+  const send = async (): Promise<{ data?: unknown; error?: unknown; response: Response }> => {
     try {
       return await call();
     } catch {
@@ -26,9 +26,9 @@ export async function api<R extends CallResult>(call: () => R, again = true): Pr
     // 令牌中途失效（比如服务器时间和本机差得多）：续期一次再重发
     const second = await send();
     if (second.response.ok) return second.data as OkData<R>;
-    throw await toApiError(second.response);
+    throw await toApiError(second.response, second.error);
   }
-  throw await toApiError(first.response);
+  throw await toApiError(first.response, first.error);
 }
 
 /** 取文件、读进度流这类拿不到结构化数据的请求用这个：同样带令牌，401 时续期后重试一次。调用方自己检查 response.ok */

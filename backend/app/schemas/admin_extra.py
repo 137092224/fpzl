@@ -157,3 +157,14 @@ class HistoryImportResult(BaseModel):
     duplicates_count: int = 0
     rows: list[dict] = Field(default_factory=list)  # 预览的前 20 行
     errors: list[dict] = Field(default_factory=list)  # [{row, error}]
+
+
+class UserOption(BaseModel):
+    """按人筛选下拉用的最小用户简表（QA-E3）：财务和管理员可读，不暴露配额/用量/密码状态。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    username: str
+    name: str
+    is_active: bool

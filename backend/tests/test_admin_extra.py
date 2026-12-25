@@ -387,3 +387,24 @@ def test_history_import_rejects_bad_file(client, db):
 
 def test_history_import_size_limit_setting():
     assert get_settings().history_import_max_bytes == 20 * 1024 * 1024
+
+
+def test_user_options_readable_by_finance_and_admin_with_minimal_fields(client, db):
+    """QA-E3：财务和管理员可读只读用户简表用于按姓名筛选，普通员工 403；不返回配额/密码等敏感字段。"""
+    make_user(db, "emp", name="张三")
+    make_user(db, "fin", role="finance", name="财务丙")
+    make_user(db, "boss", role="admin", name="管理员丁")
+
+    assert client.get(f"{ADMIN}/user-options").status_code == 401
+    emp_headers = bearer(login(client, "emp", "password123"))
+    assert client.get(f"{ADMIN}/user-options", headers=emp_headers).status_code == 403
+
+    for username in ("fin", "boss"):
+        headers = bearer(login(client, username, "password123"))
+        resp = client.get(f"{ADMIN}/user-options", headers=headers)
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["total"] == 3
+        assert [item["name"] for item in data["items"]] == ["张三", "财务丙", "管理员丁"]
+        for item in data["items"]:
+            assert set(item.keys()) == {"id", "username", "name", "is_active"}

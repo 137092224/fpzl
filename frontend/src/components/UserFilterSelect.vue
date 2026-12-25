@@ -1,10 +1,10 @@
 <script setup lang="ts">
-// 按人筛选：管理员拉用户列表按姓名搜索下拉；财务没有用户列表权限，
-// 不去调会 403 的接口，保留编号输入并说明。管理员拉列表失败也降级为编号输入，不报错卡页面。
+// 按人筛选（QA-E3）：财务和管理员统一拉 /api/v1/admin/user-options 只读简表按姓名搜索下拉；
+// 拉列表失败才降级为编号输入，不报错卡页面。
 import { nextTick, onMounted, ref } from "vue";
 
-import type { UserWithStats } from "@/api";
-import { adminApi } from "@/api";
+import type { UserOption } from "@/api";
+import { adminExtraApi } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 
 const props = withDefaults(defineProps<{ placeholder?: string }>(), { placeholder: "用户" });
@@ -12,22 +12,15 @@ const model = defineModel<number | undefined>({ default: undefined });
 const emit = defineEmits<{ change: [] }>();
 
 const auth = useAuthStore();
-const isAdmin = auth.hasRole("admin");
-const users = ref<UserWithStats[]>([]);
+const canSearchByName = auth.hasRole("finance");
+const users = ref<UserOption[]>([]);
 const loadFailed = ref(false);
 
 async function loadUsers() {
-  if (!isAdmin) return;
+  if (!canSearchByName) return;
   try {
-    const all: UserWithStats[] = [];
-    let page = 1;
-    for (;;) {
-      const result = await adminApi.users({ page, page_size: 200 });
-      all.push(...result.items);
-      if (all.length >= result.total || result.items.length === 0) break;
-      page += 1;
-    }
-    users.value = all;
+    const result = await adminExtraApi.userOptions();
+    users.value = result.items;
   } catch {
     loadFailed.value = true;
   }
@@ -57,7 +50,7 @@ function onClear() {
 <template>
   <span class="user-filter">
     <el-select
-      v-if="isAdmin && !loadFailed"
+      v-if="canSearchByName && !loadFailed"
       v-model="model"
       :placeholder="`${props.placeholder}（按姓名搜索）`"
       clearable
@@ -84,9 +77,7 @@ function onClear() {
         @change="emitChange"
         @clear="onClear"
       />
-      <span class="muted note">
-        {{ loadFailed ? "用户列表加载失败，可按编号筛选" : "财务无用户列表权限，请按编号筛选" }}
-      </span>
+      <span class="muted note">用户列表加载失败，可按编号筛选</span>
     </template>
   </span>
 </template>
