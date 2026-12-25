@@ -5,11 +5,13 @@
 （/api 代理到后端）。ZPT_ACCEPT_PHASE=1 跑账号/上传/A 模式（跑前重置库与存储），
 =2 跑 B2/全流转/后台（依赖第一段同库状态，须连续跑）。
 环境变量：ZPT_ACCEPT_BASE（前端地址）、ZPT_ACCEPT_API（后端地址）、
-DATABASE_URL（验收库，仅用于把一张 held 票标记 red_flushed_at 造景）。
+DATABASE_URL（验收库，仅用于把一张 held 票标记 red_flushed_at 造景）、
+ZPT_ACCEPT_ONLY（逗号分隔的条目编号，只跑这些条目；切片复跑用，跑前自动按
+当前口令登录三角色，未改密则走首次改密流程）。
 产出：acceptance-result-phase{1,2}.json + screenshots/ + downloads/。
-注意：原生前端有 QA-E1（登录后接口不带 Authorization），本脚本用路由拦截注入
-令牌绕行验收并把 SEC-00 记为失败；QA-E1 修复后应关掉注入无绕行复跑。
-只做验收操作，不改业务源码；账号/票据全是合成数据。
+无绕行：本脚本不拦截任何请求、不注入任何请求头；SEC-00 严格断言登录后首次
+强制改密及全部需登录接口均由前端原生 client.ts 中间件带 Authorization 头
+返回 200。只做验收操作，不改业务源码；账号/票据全是合成数据。
 """
 
 import io
@@ -56,9 +58,16 @@ def record(cid: str, name: str, ok: bool, detail: str = "") -> None:
 PHASE = os.environ.get("ZPT_ACCEPT_PHASE", "all")
 PHASE_GROUPS = {"1": {"账号与安全", "上传与发票池", "A标准模式"},
                 "2": {"B2配票", "全流转", "后台", "通用"}}
+# 切片复跑：只跑这些条目编号（逗号分隔）。切片跑前自动按当前口令登录三角色。
+ONLY = {s.strip() for s in os.environ.get("ZPT_ACCEPT_ONLY", "").split(",") if s.strip()}
+
+# 原生请求追踪（SEC-00 用）：记录每个页面发出的需登录接口请求是否原生带头。
+native_api_requests: list[dict] = []
 
 
 def check(cid: str, name: str, fn) -> bool:
+    if ONLY and cid not in ONLY:
+        return False
     if PHASE in PHASE_GROUPS and current_phase[0] not in PHASE_GROUPS[PHASE]:
         return False
     try:
@@ -284,52 +293,80 @@ def main() -> None:
             page = ctx.new_page()
             page.set_default_timeout(15000)
             attach_collectors(page, who)
-            # 【绕行】原生前端 openapi-fetch client 未挂 Authorization 中间件（QA-E1 阻断缺陷，
-            # 第一轮无绕行实测：登录200后 change-password 401、所有需登录接口不可用）。
-            # 为继续验证下游页面，这里用 Playwright 路由拦截补 Authorization 头；
-            # 绕行下通过的条目在报告中单独标注，修复 QA-E1 后须无绕行复跑。
-            holder = {"token": ""}
+            # 无绕行：不拦截任何请求、不注入任何请求头。登录后需登录接口的
+            # Authorization 头必须由前端原生 client.ts 中间件带上，SEC-00 严格断言。
+            def on_native_request(req):
+                if "/api/v1/" in req.url and not any(
+                    p in req.url for p in ("/auth/login", "/auth/refresh", "/auth/logout")
+                ):
+                    native_api_requests.append(
+                        {"who": who, "url": req.url, "has_auth": "authorization" in req.headers}
+                    )
 
-            def capture_token(resp):
-                if ("/auth/login" in resp.url or "/auth/refresh" in resp.url) and resp.status == 200:
-                    try:
-                        holder["token"] = resp.json().get("access_token", "") or holder["token"]
-                    except Exception:
-                        pass
-
-            def inject_auth(route):
-                headers = dict(route.request.headers)
-                if holder["token"] and "authorization" not in headers:
-                    headers["authorization"] = f"Bearer {holder['token']}"
-                route.continue_(headers=headers)
-
-            page.on("response", capture_token)
-            ctx.route("**/api/v1/**", inject_auth)
+            page.on("request", on_native_request)
             return page
+
+        def ensure_logged_in(page, username: str) -> None:
+            """切片复跑用：按当前口令登录；仍是初始密码则走首次改密流程。"""
+            page.goto(f"{BASE}/login")
+            page.get_by_placeholder("账号").fill(username)
+            page.get_by_placeholder("密码").fill(NEW_PW)
+            page.get_by_role("button", name="登录", exact=True).click()
+            page.wait_for_timeout(1500)
+            if "/invoices" in page.url:
+                return
+            if "/change-password" in page.url:
+                # 已用当前口令登录却仍被要求改密：后端不允许新旧口令相同，此处不应发生
+                raise AssertionError(f"{username} 已用当前口令登录但仍被要求改密，当前 {page.url}")
+            # 仍在登录页：当前口令不对，说明还是初始密码
+            login_ui(page, username, INIT_PW)
+            assert "/change-password" in page.url, f"{username} 切片登录失败，当前 {page.url}"
+            change_password_ui(page, INIT_PW, NEW_PW)
+            login_ui(page, username, NEW_PW)
+            page.wait_for_url(re.compile(r"/invoices"), timeout=10000)
 
         # ------------------------------------------------ 账号与安全
         current_phase[0] = "账号与安全"
-        if PHASE != "2":
-            record("SEC-00", "【阻断缺陷 QA-E1】原生前端登录后接口不带 Authorization", False,
-                   "第一轮无绕行实测：POST /auth/login 200 后 POST /auth/change-password 401（refresh 200 后重试仍 401）；"
-                   "frontend/src/api/client.ts 未注册 openapi-fetch auth 中间件，http.ts 的 api() 不补头。"
-                   "本轮其余条目为 Playwright 注入 Authorization 的绕行验收，修复后须无绕行复跑。")
         admin = new_page("admin")
 
-        def admin_first_login():
+        def native_auth():
+            """SEC-00 严格原生断言：登录后首次强制改密及全部需登录接口均原生带头返回 200。"""
+            start = len(native_api_requests)
+            bad_start = len(network_bad)
             login_ui(admin, "admin", ADMIN_INIT_PW)
             assert "/change-password" in admin.url, f"管理员首次登录未被强制改密，当前 {admin.url}"
             shot(admin, "01-admin-强制改密")
             change_password_ui(admin, ADMIN_INIT_PW, NEW_PW)
             login_ui(admin, "admin", NEW_PW)
             admin.wait_for_url(re.compile(r"/invoices"), timeout=10000)
+            admin.wait_for_load_state("networkidle", timeout=10000)
+            seen = native_api_requests[start:]
+            assert any("/auth/change-password" in r["url"] for r in seen), "登录流程中未观测到改密接口请求"
+            bare = [r["url"] for r in seen if not r["has_auth"]]
+            assert not bare, f"原生请求缺 Authorization：{bare[:5]}"
+            # 公开登录接口的 401 是预期行为（登录页加载时 auth store 用空 Cookie
+            # 调 /auth/refresh 探活，无会话即回 401），不计入原生带头失败；
+            # 只看需登录接口（改密、列表等）的 401。
+            bad401 = [
+                e for e in network_bad[bad_start:]
+                if e["status"] == 401
+                and not any(p in e["url"] for p in ("/auth/login", "/auth/refresh", "/auth/logout"))
+            ]
+            assert not bad401, f"登录流程中有需登录接口原生 401：{bad401}"
+            return (f"改密+登录原生 200；本段需登录接口 {len(seen)} 条全部原生带 Authorization"
+                    f"（含 change-password，发票列表等页内接口同段观测）")
+
+        if PHASE != "2":
+            check("SEC-00", "原生前端登录后接口带 Authorization（登录/改密/各页接口均 200）", native_auth)
+
+        def admin_menu():
             titles = menu_titles(admin)
             assert titles == ["发票池", "A 标准模式", "B2 明细表配票", "我的批次", "全部批次",
                               "规则与待处理", "用户与配额", "AI 模型", "审计与统计"], titles
             shot(admin, "02-admin-菜单")
             return f"菜单={titles}"
 
-        check("SEC-01", "管理员首次登录强制改密 + 全菜单", admin_first_login)
+        check("SEC-01", "管理员登录后全菜单（9 项）", admin_menu)
 
         def admin_create_users():
             admin.goto(f"{BASE}/admin/users")
@@ -389,6 +426,16 @@ def main() -> None:
 
         fin = new_page("fin")
 
+        if ONLY:
+            # 切片复跑：跳过首次改密条目的角色直接按当前口令登录（首次跑则走改密流程）
+            for _cid, (_page, _user) in {
+                "SEC-01": (admin, "admin"),
+                "SEC-03": (emp1, "emp1"),
+                "SEC-05": (fin, "fin"),
+            }.items():
+                if _cid not in ONLY:
+                    ensure_logged_in(_page, _user)
+
         def fin_first_login_and_company():
             login_ui(fin, "fin", INIT_PW)
             change_password_ui(fin, INIT_PW, NEW_PW)
@@ -410,21 +457,32 @@ def main() -> None:
         check("SEC-05", "财务首次改密 + 菜单隔离 + 填公司抬头", fin_first_login_and_company)
 
         def lockout():
+            # QA-E2：连续输错 5 次回 401 显示「账号或密码不正确」；第 6 次回 429
+            # AUTH_LOCKED，显示倒计时文案且登录按钮禁用。
             page = new_page("lockme")
             page.goto(f"{BASE}/login")
-            for i in range(6):  # 第5次失败后后端已锁，第6次应回 429 AUTH_LOCKED 触发倒计时
+            for i in range(5):
                 page.get_by_placeholder("账号").fill("lockme")
                 page.get_by_placeholder("密码").fill("Wrong@9999")
                 page.get_by_role("button", name="登录", exact=True).click()
                 page.wait_for_timeout(900)
+            page.get_by_text("账号或密码不正确").wait_for(state="visible", timeout=5000)
+            body5 = page.locator("body").inner_text()
+            assert "账号或密码不正确" in body5, f"第 5 次输错后未显示 401 文案：{body5[:400]}"
+            assert "意料之外的结果" not in body5, f"第 5 次输错仍显示通用错误：{body5[:400]}"
+            page.get_by_placeholder("账号").fill("lockme")
+            page.get_by_placeholder("密码").fill("Wrong@9999")
+            page.get_by_role("button", name="登录", exact=True).click()
+            page.wait_for_timeout(1200)
             body = page.locator("body").inner_text()
             shot(page, "06-登录锁定倒计时")
             btn = page.get_by_role("button", name=re.compile(r"登录"))
             disabled = btn.first.is_disabled()
-            assert disabled, f"输错5次+第6次尝试后登录按钮未禁用/无倒计时，页面：{body[:400]}"
-            assert re.search(r"锁定|剩余|秒|分钟", body), f"未显示锁定剩余时间：{body[:400]}"
+            assert disabled, f"第 6 次尝试后登录按钮未禁用，页面：{body[:400]}"
+            m = re.search(r"请 \d+ (?:分 \d+ 秒|秒)后再试", body)
+            assert m, f"第 6 次后未显示锁定倒计时：{body[:400]}"
             contexts["lockme"].close()
-            return [ln for ln in body.splitlines() if "锁" in ln or "剩余" in ln][:3]
+            return f"5 次 401 显示「账号或密码不正确」；第 6 次 429 倒计时「{m.group(0)}」、登录按钮禁用"
 
         check("SEC-06", "连续输错 5 次锁定并显示倒计时、按钮禁用", lockout)
 
@@ -517,17 +575,22 @@ def main() -> None:
             date_inp.click()
             date_inp.fill("2026-02-10")
             emp1.keyboard.press("Enter")
+            # QA-E4：1440 视口下「合计金额」「合计税额」「价税合计」三处输入框必须有足够
+            # 可见宽度、可直接手动输入（修复前价税合计 0px、其余约 20px，只能点按钮填入）。
+            widths = {}
+            for label in ["合计金额", "合计税额", "价税合计"]:
+                item = form_item(emp1, label)
+                inp = item.locator("input").first
+                inp.scroll_into_view_if_needed()
+                box = inp.bounding_box()
+                w = round(box["width"]) if box else -1
+                widths[label] = w
+                assert w >= 60, f"QA-E4 复核抽屉「{label}」输入框宽仅 {w}px（<60px，无法手动输入）"
             fill_item(emp1, "合计金额", "553.00")
             fill_item(emp1, "合计税额", "0")
-            # QA-E4：1440 视口下价税合计输入框被 append 按钮挤到近乎零宽（Playwright 判不可见），
-            # 记录实测宽度，改点「= 金额+税额」按钮填入
-            total_item = form_item(emp1, "价税合计")
-            total_box = total_item.locator("input").first.bounding_box()
-            total_w = round(total_box["width"]) if total_box else -1
-            total_item.get_by_role("button", name="= 金额+税额").click()
-            emp1.wait_for_timeout(400)
-            total_val = total_item.locator("input").first.input_value()
-            assert total_val in ("553.00", "553"), f"点金额+税额后价税合计={total_val!r}（输入框宽 {total_w}px）"
+            fill_item(emp1, "价税合计", "553.00")
+            total_val = form_item(emp1, "价税合计").locator("input").first.input_value()
+            assert total_val in ("553.00", "553"), f"手动填入后价税合计={total_val!r}"
             # 照片无明细行：点「把合计当成一行明细」生成一行，再填项目名称
             drawer.get_by_role("button", name="把合计当成一行明细").click()
             emp1.wait_for_timeout(500)
@@ -542,7 +605,9 @@ def main() -> None:
             assert "E123456789" in body, "复核后列表无火车票号"
             row = row_with(emp1, "E123456789")
             assert "可用" in row.inner_text(), row.inner_text()
-            return f"免销方税号、非8/20位票号 E123456789 复核通过变可用；【QA-E4】价税合计输入框宽仅 {total_w}px（1440视口被 append 按钮挤压，靠点「= 金额+税额」填入）"
+            return (f"免销方税号、非8/20位票号 E123456789 复核通过变可用；【QA-E4】三处金额输入框宽 "
+                    f"合计金额 {widths['合计金额']}px / 合计税额 {widths['合计税额']}px / "
+                    f"价税合计 {widths['价税合计']}px，均可手动输入")
 
         check("UPL-04", "照片待复核切火车票：免销方税号+非标准票号可通过", train_ticket_review)
 
@@ -922,8 +987,10 @@ def main() -> None:
             click_row_button(emp1, "AI4验收B2批次", "详情 / 输出")
             emp1.wait_for_timeout(1500)
             state["b2_batch_url"] = emp1.url
-            # QA-E6 观察：missing=0 时详情页无「去 B2 页处理」入口（仅 missing>0 显示）
-            has_b2_entry = emp1.get_by_role("button", name="去 B2 页处理").count() > 0
+            # QA-E6：missing=0 的 B2 草稿，详情页顶部仍有「去 B2 页编辑」按钮
+            edit_btn = emp1.get_by_role("button", name="去 B2 页编辑")
+            assert edit_btn.count() > 0 and edit_btn.first.is_visible(), \
+                "QA-E6：B2 草稿 missing=0 时详情页顶部无「去 B2 页编辑」按钮"
             emp1.get_by_role("button", name="提交", exact=True).first.click()
             confirm_box(emp1, "提交")
             # 立刻抓全部 toast 原文（页面正文里也有「本批分摊/553」，不能拿正文冒充提示）
@@ -936,14 +1003,18 @@ def main() -> None:
             body = emp1.locator("body").inner_text()
             shot(emp1, "26-B2部分分摊提交拦截")
             assert "草稿" in body, "拦截后批次不应变已提交"
-            specific = ("分摊" in toast_text) or ("还差" in toast_text)
-            generic = "意料之外的结果" in toast_text
-            assert specific or generic, f"部分分摊提交提示原文异常：{toast_text!r}"
-            note = f"提示原文「{toast_text}」" + ("" if specific else "【QA-E2】拦截原因被通用化，看不到分摊差额")
-            if "数据已被别人改动" in toast_text:
-                note += "；【QA-E7】409 一律追加「数据已被别人改动」误导提示（本例无人改动，是分摊校验拦截）"
-            entry = "详情页有去B2入口" if has_b2_entry else "【QA-E6】missing=0 时详情页无「去 B2 页处理」入口，部分分摊被拦后页面上无路回 B2 改票（只能手敲 ?batch=）"
-            return f"火车票553只分摊50时提交被拦、批次仍草稿；{note}；{entry}"
+            # QA-E2：toast 必须含后端具体原因（未全额分摊 + 具体差额），不再是通用 HTTP_409
+            assert "未全额分摊" in toast_text, f"QA-E2：部分分摊拦截 toast 未显示「未全额分摊」：{toast_text!r}"
+            assert re.search(r"差额 [\d,.]+ 元", toast_text), f"QA-E2：toast 未显示具体差额：{toast_text!r}"
+            assert "意料之外的结果" not in toast_text and "HTTP_409" not in toast_text, \
+                f"QA-E2：toast 仍为通用错误：{toast_text!r}"
+            # QA-E7：业务校验 409 不应追加「数据已被别人改动」类误导 warning
+            assert "数据已被别人改动" not in toast_text and "数据已被别人改动" not in body, \
+                f"QA-E7：仍弹出误导 warning：{toast_text!r}"
+            assert "数据状态已变化" not in toast_text and "数据状态已变化" not in body, \
+                f"QA-E7：业务校验 409 不应提示状态已变化：{toast_text!r}"
+            return (f"火车票553只分摊50时提交被拦、批次仍草稿；提示「{toast_text}」；"
+                    f"详情页顶部有「去 B2 页编辑」按钮")
 
         check("B2-03", "人工换票造成部分分摊时提交拦截提示", b2_partial_block)
 
@@ -992,30 +1063,25 @@ def main() -> None:
             click_flow(emp1, "撤回")
             assert "草稿" in emp1.locator("body").inner_text()
             click_flow(emp1, "提交")
-            # 财务全部批次按姓名筛选：先记录筛选控件形态
+            # QA-E3：财务在「全部批次」必须看到「按姓名搜索」下拉框并按姓名筛出目标批次，
+            # 不再是只能填编号的输入框。
             fin.goto(f"{BASE}/batches/all")
             fin.wait_for_timeout(1500)
             shot(fin, "28-财务全部批次筛选")
-            filter_note = ""
-            name_input = fin.locator(".el-select").filter(has=fin.locator(".el-select__placeholder", has_text="报销人（按姓名搜索）"))
-            id_input = fin.get_by_placeholder("报销人编号")
-            if name_input.count():
-                name_input.first.click()
-                fin.keyboard.type("张三")
-                fin.wait_for_timeout(800)
-                opt = fin.locator(".el-select-dropdown__item:visible").filter(has_text="张三").first
-                opt.click()
-                filter_note = "财务可按姓名搜索筛选"
-            elif id_input.count():
-                token = api_login("fin", NEW_PW)
-                users = api_get(token, "/api/v1/invoices", page_size=1)
-                # 财务无用户列表权限时只能填编号：从发票列表拿 emp1 的 user_id
-                emp_token = api_login("emp1", NEW_PW)
-                me = api_get(emp_token, "/api/v1/auth/me")
-                id_input.first.fill(str(me["id"]))
-                id_input.first.press("Enter")
-                filter_note = f"财务全部批次只有「报销人编号」输入框、无按姓名搜索（已填编号{me['id']}筛选）"
+            name_sel = fin.locator(".el-select").filter(
+                has=fin.locator(".el-select__placeholder", has_text="报销人（按姓名搜索）")
+            )
+            assert name_sel.count() > 0, "QA-E3：财务全部批次无「报销人（按姓名搜索）」下拉框"
+            assert fin.get_by_placeholder("报销人编号").count() == 0, "QA-E3：财务全部批次仍是编号输入框"
+            assert "用户列表加载失败" not in fin.locator("body").inner_text(), \
+                "QA-E3：用户简表加载失败，降级为编号输入"
+            name_sel.first.click()
+            fin.wait_for_timeout(400)
+            name_sel.first.locator("input").first.fill("张三")
+            fin.wait_for_timeout(800)
+            fin.locator(".el-select-dropdown__item:visible").filter(has_text="张三").first.click()
             fin.wait_for_timeout(1500)
+            filter_note = "财务按姓名搜索筛选（张三）"
             body = fin.locator("body").inner_text()
             assert "AI4验收B2批次" in body, f"全部批次筛选后无 B2 批次：{body[:1000]}"
             click_row_button(fin, "AI4验收B2批次", "详情 / 输出")

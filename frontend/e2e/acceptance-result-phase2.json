@@ -20,7 +20,7 @@
       "id": "B2-03",
       "name": "人工换票造成部分分摊时提交拦截提示",
       "ok": true,
-      "detail": "火车票553只分摊50时提交被拦、批次仍草稿；提示原文「服务器返回了意料之外的结果（409）（请求编号 2803fc7d5882，报给管理员可以在日志里查到） | 数据已被别人改动，已刷新为最新状态」【QA-E2】拦截原因被通用化，看不到分摊差额；【QA-E7】409 一律追加「数据已被别人改动」误导提示（本例无人改动，是分摊校验拦截）；【QA-E6】missing=0 时详情页无「去 B2 页处理」入口，部分分摊被拦后页面上无路回 B2 改票（只能手敲 ?batch=）",
+      "detail": "火车票553只分摊50时提交被拦、批次仍草稿；提示「有发票未全额分摊，不能提交；把未分摊余额配到格子或移出该发票后再试（发票 #4 差额 503.00 元）」；详情页顶部有「去 B2 页编辑」按钮",
       "phase": "B2配票"
     },
     {
@@ -34,7 +34,7 @@
       "id": "FLOW-01",
       "name": "提交/撤回/财务退回/归档/撤销归档 + 全部批次按人筛选",
       "ok": true,
-      "detail": "提交→撤回→提交→财务退回→重提→归档→撤销归档全通；财务全部批次只有「报销人编号」输入框、无按姓名搜索（已填编号2筛选）",
+      "detail": "提交→撤回→提交→财务退回→重提→归档→撤销归档全通；财务按姓名搜索筛选（张三）",
       "phase": "全流转"
     },
     {
@@ -76,13 +76,19 @@
       "id": "GEN-01",
       "name": "Network 零未预期 4xx/5xx、零页面 JS 异常",
       "ok": true,
-      "detail": "未预期网络错误 0；预期内 4 条（[(401, '/auth/refresh'), (409, '/batches/4/submit')]）；console error/warning 共 4 条，明细见 result json",
+      "detail": "未预期网络错误 0；预期内 4 条（[(401, '/auth/refresh'), (409, '/batches/4/submit')]）；console error/warning 共 5 条，明细见 result json",
       "phase": "通用"
     }
   ],
   "passed": 11,
   "failed": 0,
   "console": [
+    {
+      "who": "admin",
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "url": "http://127.0.0.1:5184/login"
+    },
     {
       "who": "admin",
       "type": "error",
@@ -175,7 +181,7 @@
     "38-历史票再传被拦.png"
   ],
   "downloads": {
-    "detail.xlsx": 6196,
+    "detail.xlsx": 6195,
     "merged.pdf": 7013,
     "voucher-kingdee.pdf": 4857,
     "voucher-simaa.pdf": 5133
